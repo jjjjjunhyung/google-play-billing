@@ -15,7 +15,7 @@
         ],
         "offerToken": "offerToken-value",
         "preorderOfferDetails": {
-          "preorderReleaseTime": "2026-01-02T03:04:05.678Z"
+          "preorderReleaseTime": "2026-01-02T03:04:05.670Z"
         },
         "purchaseOptionId": "purchaseOptionId-value",
         "quantity": 7,
@@ -24,7 +24,7 @@
       }
     }
   ],
-  "purchaseCompletionTime": "2026-01-02T03:04:05.678Z",
+  "purchaseCompletionTime": "2026-01-02T03:04:05.670Z",
   "purchaseStateContext": {
     "purchaseState": "PURCHASED"
   },

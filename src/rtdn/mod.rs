@@ -76,7 +76,7 @@ mod types;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -120,7 +120,7 @@ pub struct DeveloperNotification {
     /// Package name of the app the notification is about.
     pub package_name: String,
     /// When the event happened.
-    pub event_time: DateTime<Utc>,
+    pub event_time: Timestamp,
     /// The part of the notification that depends on its kind.
     ///
     /// Google sends exactly one kind per notification. Should a message carry
@@ -213,7 +213,7 @@ struct WireNotification {
     version: String,
     package_name: String,
     #[serde(with = "crate::serde_util::millis")]
-    event_time_millis: DateTime<Utc>,
+    event_time_millis: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subscription_notification: Option<SubscriptionNotification>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

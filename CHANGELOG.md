@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
 ### Added
 
 - `rtdn` module: parsing of real-time developer notifications and of the Cloud
@@ -18,3 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   purchases, acknowledges and consumes them.
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
+
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jjjjjunhyung/google-play-billing/releases/tag/v0.1.0

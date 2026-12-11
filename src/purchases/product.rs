@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::AcknowledgementState;
@@ -20,8 +20,11 @@ pub struct ProductPurchaseV2 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purchase_state_context: Option<PurchaseStateContext>,
     /// When the payment completed. Absent while the purchase is pending.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub purchase_completion_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub purchase_completion_time: Option<Timestamp>,
     /// ID of the order. Absent if the purchase has no order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_id: Option<String>,
@@ -167,8 +170,11 @@ pub struct RentOfferDetails {}
 #[non_exhaustive]
 pub struct PreorderOfferDetails {
     /// When the preordered item is released.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preorder_release_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub preorder_release_time: Option<Timestamp>,
 }
 
 /// Details of a test purchase.

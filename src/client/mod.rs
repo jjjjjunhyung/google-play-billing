@@ -67,6 +67,8 @@ use serde::de::DeserializeOwned;
 pub use auth::{SCOPE, StaticToken, TokenFuture, TokenSource};
 pub use error::{ApiError, Error, ErrorReason};
 
+use error::Blotter;
+
 use crate::purchases::{ProductPurchaseV2, SubscriptionPurchaseV2};
 
 const DEFAULT_BASE_URL: &str = "https://androidpublisher.googleapis.com/";
@@ -111,16 +113,18 @@ impl Client {
         }
     }
 
-    /// Sends one request. `body` is the JSON body of a method that takes one,
-    /// and `purchase_token` is the token in the path of `url`.
-    async fn send(
+    /// Sends one request, and reads the body of a success response with
+    /// `read`. `body` is the JSON body of a method that takes one, and
+    /// `purchase_token` is the token in the path of `url`.
+    async fn send<T>(
         &self,
         method: Method,
         url: Url,
         body: Option<&'static str>,
         purchase_token: &str,
-    ) -> Result<Vec<u8>, Error> {
-        let token = self
+        read: impl FnOnce(&[u8], &mut Blotter<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let access_token = self
             .inner
             .tokens
             .access_token()
@@ -130,7 +134,7 @@ impl Client {
             .inner
             .http
             .request(method.clone(), url)
-            .bearer_auth(token);
+            .bearer_auth(&access_token);
         request = match body {
             Some(body) => request.header(CONTENT_TYPE, "application/json").body(body),
             // Over HTTP/1.1 Google answers 411 to a POST that states no length.
@@ -144,9 +148,11 @@ impl Client {
             .map_err(|error| Error::Transport(error.without_url().into()))?;
         let status = response.status();
         let body = response.bytes().await;
+        // A server can repeat in its answer what the request carried.
+        let mut blotter = Blotter::new(purchase_token, &access_token);
         if status.is_success() {
             let body = body.map_err(|error| Error::Transport(error.without_url().into()))?;
-            Ok(body.to_vec())
+            read(&body, &mut blotter)
         } else {
             // The status says what went wrong even when the body that came
             // with it could not be read to its end.
@@ -154,7 +160,7 @@ impl Client {
             Err(Error::Api(ApiError::from_response(
                 status.as_u16(),
                 &body,
-                purchase_token,
+                &mut blotter,
             )))
         }
     }
@@ -387,11 +393,9 @@ impl<'a> App<'a> {
         purchase_token: &str,
     ) -> Result<T, Error> {
         let url = self.url(segments)?;
-        let body = self
-            .client
-            .send(Method::GET, url, None, purchase_token)
-            .await?;
-        serde_json::from_slice(&body).map_err(|error| Error::Decode(error.into()))
+        self.client
+            .send(Method::GET, url, None, purchase_token, error::decode)
+            .await
     }
 
     async fn post(
@@ -402,9 +406,8 @@ impl<'a> App<'a> {
     ) -> Result<(), Error> {
         let url = self.url(segments)?;
         self.client
-            .send(Method::POST, url, body, purchase_token)
-            .await?;
-        Ok(())
+            .send(Method::POST, url, body, purchase_token, |_, _| Ok(()))
+            .await
     }
 }
 

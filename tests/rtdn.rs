@@ -5,7 +5,7 @@ use std::error::Error as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{TimeZone as _, Utc};
+use google_play_billing::Timestamp;
 use google_play_billing::rtdn::{
     DeveloperNotification, Notification, OneTimeProductNotificationType, ParseError, PushEnvelope,
     RefundReason, SubscriptionNotificationType, VoidedProductType, VoidedRefundType,
@@ -35,7 +35,7 @@ fn parses_subscription_notification() {
     assert_eq!(notification.package_name, "com.some.thing");
     assert_eq!(
         notification.event_time,
-        Utc.timestamp_millis_opt(1_503_349_566_168).unwrap()
+        Timestamp::from_millisecond(1_503_349_566_168).unwrap()
     );
     let Notification::Subscription(subscription) = &notification.payload else {
         panic!("expected a subscription notification: {notification:?}");
@@ -220,10 +220,7 @@ fn accepts_event_time_as_number() {
         }"#,
     );
 
-    assert_eq!(
-        notification.event_time.timestamp_millis(),
-        1_503_350_156_918
-    );
+    assert_eq!(notification.event_time.as_millisecond(), 1_503_350_156_918);
 }
 
 #[test]
@@ -440,6 +437,60 @@ fn rejects_event_time_that_is_not_a_number() {
     assert!(matches!(error, ParseError::Notification(_)), "{error:?}");
 }
 
+#[test]
+fn rejects_event_time_beyond_what_a_timestamp_holds() {
+    // The latest time a `Timestamp` holds is in the year 9999.
+    for millis in ["253402300800000", "9223372036854775807"] {
+        let error =
+            format!(r#"{{ "packageName": "com.some.thing", "eventTimeMillis": "{millis}" }}"#)
+                .parse::<DeveloperNotification>()
+                .unwrap_err();
+
+        assert!(matches!(error, ParseError::Notification(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn reads_event_time_before_1970() {
+    let notification = parse(
+        r#"{
+          "version": "1.0",
+          "packageName": "com.some.thing",
+          "eventTimeMillis": "-1",
+          "testNotification": { "version": "1.0" }
+        }"#,
+    );
+
+    assert_eq!(notification.event_time.as_millisecond(), -1);
+}
+
+#[test]
+fn writes_event_time_rounded_down_to_the_millisecond() {
+    let mut notification = parse(
+        r#"{
+          "version": "1.0",
+          "packageName": "com.some.thing",
+          "eventTimeMillis": "1503349566168",
+          "testNotification": { "version": "1.0" }
+        }"#,
+    );
+
+    for (nanoseconds, written) in [
+        (1_503_349_566_168_999_999, "1503349566168"),
+        (999_999, "0"),
+        // One nanosecond before 1970 lies in the millisecond before it.
+        (-1, "-1"),
+        (-1_000_000, "-1"),
+        (-1_000_001, "-2"),
+    ] {
+        notification.event_time = Timestamp::from_nanosecond(nanoseconds).unwrap();
+
+        let json = serde_json::to_value(&notification).unwrap();
+
+        assert_eq!(json["eventTimeMillis"], written, "{nanoseconds}");
+    }
+}
+
 fn push_body(data: &str) -> String {
     format!(
         r#"{{
@@ -472,10 +523,8 @@ fn parses_push_envelope_with_every_documented_member() {
     assert_eq!(envelope.message.message_id, "2070443601311540");
     assert_eq!(
         envelope.message.publish_time,
-        Some(
-            Utc.with_ymd_and_hms(2021, 2, 26, 19, 13, 55).unwrap()
-                + chrono::Duration::milliseconds(749)
-        )
+        // 2021-02-26T19:13:55.749Z
+        Some(Timestamp::from_millisecond(1_614_366_835_749).unwrap())
     );
     assert_eq!(envelope.message.ordering_key.as_deref(), Some("key"));
     assert_eq!(

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, TimeZone as _, Utc};
+use google_play_billing::Timestamp;
 use google_play_billing::purchases::{
     AcknowledgementState, CancelSurveyReason, ConsumptionState, FopType, Money,
     OriginalOfferPhaseType, PriceChangeMode, PriceChangeState, PriceStepUpConsentState,
@@ -181,7 +181,7 @@ fn reads_the_enum_fields_of_a_response_into_named_variants() {
     );
 }
 
-fn time(text: &str) -> DateTime<Utc> {
+fn time(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
 
@@ -227,10 +227,8 @@ fn parses_new_subscription_purchase() {
     assert_eq!(purchase.region_code.as_deref(), Some("US"));
     assert_eq!(
         purchase.start_time,
-        Some(
-            Utc.with_ymd_and_hms(2022, 4, 22, 18, 39, 58).unwrap()
-                + chrono::Duration::milliseconds(270)
-        )
+        // 2022-04-22T18:39:58.270Z
+        Some(Timestamp::from_millisecond(1_650_652_798_270).unwrap())
     );
     let item = &purchase.line_items[0];
     assert_eq!(item.product_id.as_deref(), Some("sub_variant_plan01"));
@@ -414,6 +412,55 @@ fn money_reads_units_as_string_or_number_and_defaults_to_zero() {
         serde_json::to_value(&cents_only).unwrap(),
         json!({ "currencyCode": "USD", "nanos": 990000000 })
     );
+}
+
+#[test]
+fn reads_a_time_in_any_precision_and_offset() {
+    let expected = time("2026-03-04T05:06:07Z");
+
+    for text in [
+        "2026-03-04T05:06:07Z",
+        "2026-03-04T05:06:07.000Z",
+        "2026-03-04T05:06:07.000000000Z",
+        "2026-03-04T14:06:07+09:00",
+        "2026-03-03T21:36:07-07:30",
+    ] {
+        let purchase = subscription(json!({ "startTime": text }));
+
+        assert_eq!(purchase.start_time, Some(expected), "{text}");
+    }
+    assert!(
+        serde_json::from_value::<SubscriptionPurchaseV2>(json!({
+            "startTime": "2026-03-04T05:06:07"
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn writes_a_time_the_way_google_does() {
+    // RFC 3339 in UTC, with no fractional digits or with three, six or nine.
+    for (read, written) in [
+        ("2026-03-04T05:06:07Z", "2026-03-04T05:06:07Z"),
+        ("2026-03-04T05:06:07.270Z", "2026-03-04T05:06:07.270Z"),
+        ("2026-03-04T05:06:07.5Z", "2026-03-04T05:06:07.500Z"),
+        ("2026-03-04T05:06:07.123400Z", "2026-03-04T05:06:07.123400Z"),
+        ("2026-03-04T05:06:07.1234Z", "2026-03-04T05:06:07.123400Z"),
+        (
+            "2026-03-04T05:06:07.123456789Z",
+            "2026-03-04T05:06:07.123456789Z",
+        ),
+        ("2026-03-04T14:06:07.5+09:00", "2026-03-04T05:06:07.500Z"),
+        ("1969-12-31T23:59:59.990Z", "1969-12-31T23:59:59.990Z"),
+    ] {
+        let purchase = subscription(json!({ "startTime": read }));
+
+        assert_eq!(
+            serde_json::to_value(&purchase).unwrap(),
+            json!({ "startTime": written }),
+            "{read}"
+        );
+    }
 }
 
 fn product(json: Value) -> ProductPurchaseV2 {

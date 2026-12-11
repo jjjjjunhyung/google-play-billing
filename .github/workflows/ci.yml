@@ -45,6 +45,21 @@ jobs:
       - run: cargo test --no-default-features
       - run: cargo test --no-default-features --features client
 
+  wasm:
+    name: parsing half on wasm32-unknown-unknown
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # No test runs there, so this only shows that the target builds: it has
+      # code of its own, the clock in src/purchases/subscription.rs.
+      - run: cargo clippy --no-default-features --target wasm32-unknown-unknown -- -D warnings
+
   msrv:
     name: minimum supported Rust version
     runs-on: ubuntu-latest

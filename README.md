@@ -1,9 +1,10 @@
 # google-play-billing
 
-Unofficial server-side library for [Google Play Billing] in Rust.
+[![crates.io](https://img.shields.io/crates/v/google-play-billing.svg)](https://crates.io/crates/google-play-billing)
+[![docs.rs](https://docs.rs/google-play-billing/badge.svg)](https://docs.rs/google-play-billing)
+[![CI](https://github.com/jjjjjunhyung/google-play-billing/actions/workflows/ci.yml/badge.svg)](https://github.com/jjjjjunhyung/google-play-billing/actions/workflows/ci.yml)
 
-> **Status: work in progress.** The crate is not on crates.io yet and its API
-> can still change before 0.1.0.
+Unofficial server-side library for [Google Play Billing] in Rust.
 
 This project is not affiliated with or endorsed by Google. Google Play is a
 trademark of Google LLC.
@@ -21,6 +22,20 @@ Google Play.
 - **Client.** Fetches a purchase from the Google Play Developer API, and
   acknowledges or consumes it. Signs in with a service account key or with
   Application Default Credentials.
+
+## Installation
+
+```toml
+[dependencies]
+google-play-billing = "0.1"
+```
+
+To parse notifications and purchases without the HTTP client:
+
+```toml
+[dependencies]
+google-play-billing = { version = "0.1", default-features = false }
+```
 
 ## Example
 
@@ -109,7 +124,13 @@ Both are on by default.
   starts has.
 - `gcp-auth`: access tokens through the `gcp_auth` crate.
 
-Without them the crate only parses and pulls in no HTTP or TLS stack.
+Without them the crate only parses and pulls in no HTTP or TLS stack. That
+half also builds for `wasm32-unknown-unknown`.
+
+## Times
+
+A point in time is a `Timestamp` of the [`jiff`] crate. The type is re-exported
+as `google_play_billing::Timestamp`.
 
 ## Compatibility with Google's changes
 
@@ -122,6 +143,13 @@ The purchase resources mirror revision `20261210` of the API. A test parses an
 instance with every field of that revision set, and another goes through every
 constant the revision lists, so a field or a constant the crate misses does
 not go unnoticed.
+
+## Status
+
+The types are checked against Google's description of the API, and the client
+against a mock of it. The error handling of the client has also run against
+the real API. What the API answers to valid credentials has not been checked
+against live purchases yet, so reports from real use are welcome.
 
 ## Minimum supported Rust version
 
@@ -143,3 +171,4 @@ for inclusion in the work by you, as defined in the Apache-2.0 license, shall
 be dual licensed as above, without any additional terms or conditions.
 
 [Google Play Billing]: https://developer.android.com/google/play/billing
+[`jiff`]: https://crates.io/crates/jiff

@@ -1,14 +1,19 @@
 use std::fmt;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::BoxError;
+use crate::purchases::members;
 
 /// What stands in an error for a purchase token the server echoed.
-const BLOTTED_OUT: &str = "[purchase token]";
+const PURCHASE_TOKEN: &str = "[purchase token]";
 
-/// How many layers of percent-encoding a purchase token the server echoed is
-/// still found under.
+/// What stands in an error for an access token the server echoed.
+const ACCESS_TOKEN: &str = "[access token]";
+
+/// How many layers of percent-encoding a token the server echoed is still
+/// found under.
 const ENCODING_LAYERS: usize = 2;
 
 /// How many ways of reading one stretch of text are followed at a time. Text
@@ -18,18 +23,18 @@ const MOST_READINGS: usize = 8;
 /// How much of one text the server sent is kept, in bytes.
 const KEPT_BYTES: usize = 1024;
 
-/// How many times a byte of the purchase token is held against the texts of
-/// one response before the search is given up. An error response of ordinary
-/// size takes a few thousand.
+/// How many times a byte of a token is held against the texts of one response
+/// before the search is given up. An error response of ordinary size takes a
+/// few thousand.
 const MOST_COMPARISONS: usize = 100_000;
 
 /// An error from the [`Client`](super::Client).
 ///
-/// The purchase token of the request is kept out of the messages. Request
-/// URLs are stripped from transport errors. Where the answer of a server
-/// repeats the token, as a proxy may do when it quotes the request path, the
-/// token is blotted out, whether it is written as it was given or
-/// percent-encoded, once or twice.
+/// The purchase token and the access token of the request are kept out of
+/// the messages. Request URLs are stripped from transport errors. Where the
+/// answer of a server repeats one of the tokens, as a proxy may do when it
+/// quotes the request, the token is blotted out, whether it is written as it
+/// was given or percent-encoded, once or twice.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -50,6 +55,10 @@ pub enum Error {
     #[error("{0}")]
     Api(ApiError),
     /// The API answered with a body that could not be decoded.
+    ///
+    /// The source says where in the body reading stopped: the member, the
+    /// line and the column. It does not quote the body, and it names a member
+    /// only by the names this crate knows.
     #[error("failed to decode the response of the Google Play Developer API")]
     Decode(#[source] BoxError),
 }
@@ -64,12 +73,82 @@ impl Error {
     }
 }
 
+/// Reads the body of a success response.
+///
+/// What a parser says about a body it cannot read often quotes the body, and
+/// a server can put into the body what the request carried: the purchase
+/// token, or the access token. So the error tells only where reading stopped:
+/// the member, the line and the column. The member is named by the keys that
+/// lead to it, and those come from the body too. A key that is not a member
+/// name of the purchase resources is shown as `?`, and a token is blotted out
+/// of the names like out of any other text, since nothing keeps a token from
+/// reading like a member name.
+pub(crate) fn decode<T: DeserializeOwned>(
+    body: &[u8],
+    blotter: &mut Blotter<'_>,
+) -> Result<T, Error> {
+    use serde_json::error::Category;
+
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let read = serde_path_to_error::deserialize::<_, T>(&mut deserializer)
+        .map_err(|error| (member_path(error.path()), error.into_inner()))
+        // Nothing but whitespace may follow the value.
+        .and_then(|value| match deserializer.end() {
+            Ok(()) => Ok(value),
+            Err(error) => Err((String::new(), error)),
+        });
+    read.map_err(|(member, error)| {
+        let problem = match error.classify() {
+            Category::Io => "could not be read",
+            Category::Syntax => "is not valid JSON",
+            Category::Eof => "is cut short",
+            Category::Data => "is not what this crate expects",
+        };
+        let member = blotter.blot(&member);
+        let place = if member.is_empty() {
+            String::new()
+        } else {
+            format!(" at `{member}`")
+        };
+        let description = format!(
+            "the response {problem}{place} (line {}, column {})",
+            error.line(),
+            error.column()
+        );
+        Error::Decode(description.into())
+    })
+}
+
+/// Writes the way to a member of a response, such as
+/// `lineItems[1].expiryTime`, with `?` for every key that is not a member
+/// name of the purchase resources.
+fn member_path(path: &serde_path_to_error::Path) -> String {
+    use serde_path_to_error::Segment;
+
+    let mut text = String::new();
+    for segment in path.iter() {
+        let name = match segment {
+            Segment::Seq { index } => {
+                text.push_str(&format!("[{index}]"));
+                continue;
+            }
+            Segment::Map { key } if members::is_known(key) => key.as_str(),
+            Segment::Map { .. } | Segment::Enum { .. } | Segment::Unknown => "?",
+        };
+        if !text.is_empty() {
+            text.push('.');
+        }
+        text.push_str(name);
+    }
+    text
+}
+
 /// An error status answered by the Google Play Developer API.
 ///
 /// The texts are the ones the server sent, with two changes. The purchase
-/// token of the request is blotted out of them, and a text longer than 1024
-/// bytes is cut. A response that would take too much work to search for the
-/// token loses the texts that were not searched.
+/// token and the access token of the request are blotted out of them, and a
+/// text longer than 1024 bytes is cut. A response that would take too much
+/// work to search for the tokens loses the texts that were not searched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ApiError {
@@ -121,13 +200,12 @@ impl ApiError {
         matches!(self.status, 429 | 500 | 502 | 503 | 504)
     }
 
-    /// Reads the body of an error response, which may repeat the purchase
-    /// token of the request.
-    pub(crate) fn from_response(status: u16, body: &[u8], purchase_token: &str) -> Self {
+    /// Reads the body of an error response, which may repeat what the request
+    /// carried.
+    pub(crate) fn from_response(status: u16, body: &[u8], blotter: &mut Blotter<'_>) -> Self {
         // How much of a body that is not in Google's format ends up in the message.
         const EXCERPT_CHARS: usize = 200;
 
-        let mut blotter = Blotter::new(purchase_token);
         let Ok(Envelope { error }) = serde_json::from_slice::<Envelope>(body) else {
             return Self {
                 status,
@@ -168,39 +246,53 @@ impl ApiError {
     }
 }
 
-/// Blots the purchase token of a request out of the texts of its response.
+/// Blots what a request carried out of the texts of its response: the
+/// purchase token and the access token.
 ///
-/// The token is replaced wherever a text spells it: as it is, or with any of
+/// A token is replaced wherever a text spells it: as it is, or with any of
 /// its bytes percent-encoded, with hex digits in either case, also when the
-/// encoding was applied twice. Only the bytes that spell the token are
+/// encoding was applied twice. Only the bytes that spell a token are
 /// replaced. The rest stays as the server wrote it, and nothing in it is
 /// decoded.
 ///
-/// The work is bounded, because the token and the texts can both come from
+/// Spellings can overlap: the end of one token may be the beginning of the
+/// other, or of the same token once more. Then no byte of either spelling is
+/// kept. The stretch they cover is replaced as one, under the name of the
+/// token it begins with.
+///
+/// The work is bounded, because the tokens and the texts can both come from
 /// someone who wants to keep the caller busy. A text is cut at
 /// [`KEPT_BYTES`], and after [`MOST_COMPARISONS`] the search is given up.
 /// What was not searched by then is left out rather than kept unsearched.
-struct Blotter<'a> {
-    token: &'a [u8],
+pub(crate) struct Blotter<'a> {
+    tokens: [Token<'a>; 2],
     comparisons_left: usize,
     gave_up: bool,
 }
 
-/// What looking for a spelling of the token at one place of a text came to.
-enum Spelling {
-    /// The text spells the token there, up to this place. If it spells it in
-    /// several ways, this is where the longest ends.
-    Ends(usize),
-    /// The text does not spell the token there.
-    Absent,
-    /// The search was given up.
-    GaveUp,
+/// A token of the request, and what is written in its place.
+#[derive(Clone, Copy)]
+struct Token<'a> {
+    text: &'a [u8],
+    stand_in: &'static str,
 }
 
+/// The search was given up.
+struct GaveUp;
+
 impl<'a> Blotter<'a> {
-    fn new(purchase_token: &'a str) -> Self {
+    pub(crate) fn new(purchase_token: &'a str, access_token: &'a str) -> Self {
         Self {
-            token: purchase_token.as_bytes(),
+            tokens: [
+                Token {
+                    text: purchase_token.as_bytes(),
+                    stand_in: PURCHASE_TOKEN,
+                },
+                Token {
+                    text: access_token.as_bytes(),
+                    stand_in: ACCESS_TOKEN,
+                },
+            ],
             comparisons_left: MOST_COMPARISONS,
             gave_up: false,
         }
@@ -211,7 +303,7 @@ impl<'a> Blotter<'a> {
         self.gave_up
     }
 
-    /// Blots the token out of a text that is of use only whole, such as an
+    /// Blots the tokens out of a text that is of use only whole, such as an
     /// identifier. If the text could not be searched to its end, none of it
     /// is kept.
     fn blot_whole(&mut self, text: Option<String>) -> Option<String> {
@@ -219,7 +311,7 @@ impl<'a> Blotter<'a> {
         (!self.gave_up).then_some(kept)
     }
 
-    /// Blots the token out of a text. If the text could not be searched to
+    /// Blots the tokens out of a text. If the text could not be searched to
     /// its end, the part that was searched is kept.
     fn blot(&mut self, text: &str) -> String {
         let mut kept_bytes = text.len().min(KEPT_BYTES);
@@ -227,36 +319,64 @@ impl<'a> Blotter<'a> {
             kept_bytes -= 1;
         }
         let mut kept = String::with_capacity(kept_bytes);
-        let mut at = 0;
-        // A spelling begins with the first byte of the token or with a `%`,
-        // so it begins where a character does, and it ends where one ends.
-        // The text is therefore gone through character by character.
-        while at < kept_bytes {
-            // The search reads on past the cut, which tells a spelling the
-            // cut falls in from text that only begins like one.
-            match self.spelling_at(text.as_bytes(), at) {
-                Spelling::Ends(end) => {
-                    kept.push_str(BLOTTED_OUT);
-                    at = end;
+        // Where the stretch that is blotted out ends: the furthest end of
+        // the spellings found so far.
+        let mut blotted_to = 0;
+        // A spelling begins with the first byte of a token or with a `%`, so
+        // it begins where a character does, and it ends where one ends. The
+        // text is therefore gone through character by character.
+        for (at, character) in text[..kept_bytes].char_indices() {
+            // A place that is blotted out already is searched too: a
+            // spelling that begins there may reach further. The search reads
+            // on past the cut, which tells a spelling the cut falls in from
+            // text that only begins like one.
+            match self.token_at(text.as_bytes(), at) {
+                Ok(Some((end, stand_in))) => {
+                    if at >= blotted_to {
+                        kept.push_str(stand_in);
+                    }
+                    blotted_to = blotted_to.max(end);
                 }
-                Spelling::Absent => {
-                    let Some(character) = text.get(at..).and_then(|rest| rest.chars().next())
-                    else {
-                        break;
-                    };
-                    kept.push(character);
-                    at += character.len_utf8();
-                }
+                Ok(None) => {}
                 // What was not searched is not kept.
-                Spelling::GaveUp => break,
+                Err(GaveUp) => break,
+            }
+            if at >= blotted_to {
+                kept.push(character);
             }
         }
         kept
     }
 
-    fn spelling_at(&mut self, text: &[u8], start: usize) -> Spelling {
-        if self.token.is_empty() {
-            return Spelling::Absent;
+    /// Looks for a token spelled at `start`. Returns where its spelling ends
+    /// and what stands in for it. If both tokens are spelled there, the
+    /// longer spelling counts.
+    fn token_at(
+        &mut self,
+        text: &[u8],
+        start: usize,
+    ) -> Result<Option<(usize, &'static str)>, GaveUp> {
+        let mut found: Option<(usize, &'static str)> = None;
+        for token in self.tokens {
+            if let Some(end) = self.spelling_end(token.text, text, start)? {
+                if found.is_none_or(|(longest, _)| end > longest) {
+                    found = Some((end, token.stand_in));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Where the spelling of `token` that starts at `start` ends, if `text`
+    /// has one there: the longest, if it has several.
+    fn spelling_end(
+        &mut self,
+        token: &[u8],
+        text: &[u8],
+        start: usize,
+    ) -> Result<Option<usize>, GaveUp> {
+        if token.is_empty() {
+            return Ok(None);
         }
         // The places the next byte of the token may start at. There are
         // several where the text reads in more than one way, as `%2541` does:
@@ -264,13 +384,13 @@ impl<'a> Blotter<'a> {
         let mut places = [start; MOST_READINGS];
         let mut count = 1;
 
-        for &byte in self.token {
+        for &byte in token {
             let mut next = [0; MOST_READINGS];
             let mut next_count = 0;
             for &at in &places[..count] {
                 let Some(left) = self.comparisons_left.checked_sub(1) else {
                     self.gave_up = true;
-                    return Spelling::GaveUp;
+                    return Err(GaveUp);
                 };
                 self.comparisons_left = left;
                 for layers in 0..=ENCODING_LAYERS {
@@ -285,18 +405,18 @@ impl<'a> Blotter<'a> {
                         // More readings than are followed.
                         self.comparisons_left = 0;
                         self.gave_up = true;
-                        return Spelling::GaveUp;
+                        return Err(GaveUp);
                     }
                     next[next_count] = after;
                     next_count += 1;
                 }
             }
             if next_count == 0 {
-                return Spelling::Absent;
+                return Ok(None);
             }
             (places, count) = (next, next_count);
         }
-        Spelling::Ends(places[..count].iter().copied().max().unwrap_or(start))
+        Ok(places[..count].iter().copied().max())
     }
 }
 
@@ -357,11 +477,74 @@ struct Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOTTED_OUT, Blotter, KEPT_BYTES};
+    use super::{ACCESS_TOKEN, Blotter, KEPT_BYTES, PURCHASE_TOKEN as BLOTTED_OUT};
 
-    /// What is left of one text when `token` is blotted out of it.
+    /// What is left of one text when the purchase token `token` is blotted
+    /// out of it.
     fn blot_out(text: &str, token: &str) -> String {
-        Blotter::new(token).blot(text)
+        Blotter::new(token, "").blot(text)
+    }
+
+    #[test]
+    fn blots_out_both_tokens_of_a_request() {
+        let mut blotter = Blotter::new("PURCH4SE", "ya29.ACC3SS");
+
+        let kept = blotter.blot(
+            "GET /tokens/PURCH4SE with Authorization: Bearer ya29.ACC3SS, \
+             or ya29%2EACC3SS, was refused",
+        );
+
+        assert_eq!(
+            kept,
+            format!(
+                "GET /tokens/{BLOTTED_OUT} with Authorization: Bearer {ACCESS_TOKEN}, \
+                 or {ACCESS_TOKEN}, was refused"
+            )
+        );
+    }
+
+    #[test]
+    fn blots_out_the_longer_of_two_tokens_spelled_at_one_place() {
+        // One token is the beginning of the other.
+        let mut blotter = Blotter::new("T0K3N", "T0K3N-AND-MORE");
+
+        assert_eq!(
+            blotter.blot("<T0K3N-AND-MORE> <T0K3N>"),
+            format!("<{ACCESS_TOKEN}> <{BLOTTED_OUT}>")
+        );
+    }
+
+    #[test]
+    fn blots_out_a_token_spelled_inside_the_other_under_the_name_of_the_outer_one() {
+        let mut blotter = Blotter::new("XYZ", "abcXYZdef");
+
+        assert_eq!(
+            blotter.blot("<abcXYZdef> <XYZ>"),
+            format!("<{ACCESS_TOKEN}> <{BLOTTED_OUT}>")
+        );
+    }
+
+    #[test]
+    fn blots_out_all_of_two_tokens_whose_spellings_overlap() {
+        // The end of one token is the beginning of the other, and the text
+        // spells them over each other. Whichever begins first, nothing of
+        // the other is left behind it.
+        let text = "<abcXYZdef> <abc%58%59Zdef>";
+
+        assert_eq!(
+            Blotter::new("XYZdef", "abcXYZ").blot(text),
+            format!("<{ACCESS_TOKEN}> <{ACCESS_TOKEN}>")
+        );
+        assert_eq!(
+            Blotter::new("abcXYZ", "XYZdef").blot(text),
+            format!("<{BLOTTED_OUT}> <{BLOTTED_OUT}>")
+        );
+    }
+
+    #[test]
+    fn blots_out_all_of_a_token_whose_spellings_overlap() {
+        assert_eq!(blot_out("<ABABAB> <AB>", "ABAB"), "<[purchase token]> <AB>");
+        assert_eq!(blot_out("<AAAAAAA>", "AAA"), "<[purchase token]>");
     }
 
     #[test]
@@ -482,6 +665,42 @@ mod tests {
     }
 
     #[test]
+    fn blots_out_two_tokens_that_overlap_however_they_are_spelled() {
+        let mut dice = Dice(0x2545_F491_4F6C_DD1D);
+
+        for _ in 0..20_000 {
+            // Letters that are not hex digits, and other ones for each part,
+            // so that the text spells the tokens where it is built to and
+            // nowhere else.
+            let head = format!("q{}", dice.text(b"qr", 2));
+            let shared = format!("s{}", dice.text(b"st", 2));
+            let tail = format!("u{}", dice.text(b"uv", 2));
+            let first = format!("{head}{shared}");
+            let second = format!("{shared}{tail}");
+            let once = dice.encoded(&format!("{head}{shared}{tail}"));
+            let spelling = if dice.roll(2) == 0 {
+                once
+            } else {
+                dice.encoded(&once)
+            };
+            let text = format!("<{spelling}>");
+
+            // The stretch goes by the name of the token that begins it,
+            // whichever of the two that is.
+            assert_eq!(
+                Blotter::new(&first, &second).blot(&text),
+                format!("<{BLOTTED_OUT}>"),
+                "{first:?} and {second:?} in {text:?}"
+            );
+            assert_eq!(
+                Blotter::new(&second, &first).blot(&text),
+                format!("<{ACCESS_TOKEN}>"),
+                "{second:?} and {first:?} in {text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn leaves_the_text_alone_when_the_token_is_empty() {
         assert_eq!(blot_out("nothing to hide", ""), "nothing to hide");
     }
@@ -529,7 +748,7 @@ mod tests {
     fn gives_up_on_a_text_that_almost_spells_a_long_token() {
         let token = format!("{}b", "a".repeat(100_000));
         let text = "a".repeat(1_000_000);
-        let mut blotter = Blotter::new(&token);
+        let mut blotter = Blotter::new(&token, "");
 
         // Nothing of the text was searched to the end, so nothing is kept.
         assert_eq!(blotter.blot(&text), "");
@@ -542,7 +761,7 @@ mod tests {
         // out not to spell it.
         let token = format!("{}B", "A".repeat(KEPT_BYTES - 1));
         let text = "A".repeat(KEPT_BYTES);
-        let mut blotter = Blotter::new(&token);
+        let mut blotter = Blotter::new(&token, "");
 
         let kept: Vec<String> = (0..1000).map(|_| blotter.blot(&text)).collect();
 
@@ -569,7 +788,7 @@ mod tests {
                 "A".repeat(second_run),
                 "가".repeat(150)
             );
-            let mut blotter = Blotter::new(&token);
+            let mut blotter = Blotter::new(&token, "");
 
             let kept = blotter.blot(&text);
 
@@ -583,9 +802,23 @@ mod tests {
     }
 
     #[test]
+    fn keeps_nothing_after_a_spelling_it_could_not_search_for_overlaps() {
+        // Every place inside the spelling spells most of the token once more
+        // before it turns out not to. That takes more comparisons than there
+        // are, so the search for a spelling that reaches further is given up.
+        let token = format!("{}B", "A".repeat(600));
+        let mut blotter = Blotter::new(&token, "");
+
+        let kept = blotter.blot(&format!("the token {token} is not valid"));
+
+        assert_eq!(kept, format!("the token {BLOTTED_OUT}"));
+        assert!(blotter.gave_up());
+    }
+
+    #[test]
     fn keeps_an_identifier_whole_or_not_at_all() {
         let token = format!("{}B", "A".repeat(KEPT_BYTES - 1));
-        let mut blotter = Blotter::new(&token);
+        let mut blotter = Blotter::new(&token, "");
 
         let searched = blotter.blot_whole(Some("backendError".to_owned()));
         // The search is given up in this one.
@@ -605,13 +838,37 @@ mod tests {
             "{}The purchase token {token} is no longer valid.",
             "Lorem ipsum dolor sit amet. ".repeat(25)
         );
-        let mut blotter = Blotter::new(&token);
+        let mut blotter = Blotter::new(&token, "");
 
         for _ in 0..20 {
             let kept = blotter.blot(&text);
 
             assert!(
                 kept.ends_with("The purchase token [purchase token] is no longer valid."),
+                "{kept}"
+            );
+        }
+        assert!(!blotter.gave_up());
+    }
+
+    #[test]
+    fn does_not_give_up_on_a_response_of_ordinary_size_that_holds_both_tokens() {
+        let purchase_token = "S3CR3T-T0K3N.".repeat(15);
+        let access_token = format!("ya29.{}", "ACC3SS-T0K3N_".repeat(18));
+        let text = format!(
+            "{}The purchase token {purchase_token} is not for the holder of {access_token}.",
+            "Lorem ipsum dolor sit amet. ".repeat(15)
+        );
+        assert!(text.len() < KEPT_BYTES, "{}", text.len());
+        let mut blotter = Blotter::new(&purchase_token, &access_token);
+
+        for _ in 0..20 {
+            let kept = blotter.blot(&text);
+
+            assert!(
+                kept.ends_with(
+                    "The purchase token [purchase token] is not for the holder of [access token]."
+                ),
                 "{kept}"
             );
         }

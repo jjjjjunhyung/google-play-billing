@@ -58,25 +58,64 @@ impl Visitor<'_> for LenientI64 {
 
 /// A point in time carried as milliseconds since the Unix epoch.
 pub(crate) mod millis {
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use serde::de::{self, Deserializer};
     use serde::ser::Serializer;
 
-    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<DateTime<Utc>, D::Error>
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Timestamp, D::Error>
     where
         D: Deserializer<'de>,
     {
         let millis = super::lenient_i64(deserializer)?;
-        DateTime::from_timestamp_millis(millis)
-            .ok_or_else(|| de::Error::custom(format_args!("timestamp {millis} ms is out of range")))
+        Timestamp::from_millisecond(millis)
+            .map_err(|_| de::Error::custom(format_args!("timestamp {millis} ms is out of range")))
     }
 
     // Written as a string because that is the form Google sends.
-    pub(crate) fn serialize<S>(time: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error>
+    pub(crate) fn serialize<S>(time: &Timestamp, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        serializer.collect_str(&time.timestamp_millis())
+        // Rounded down, also before 1970, where `as_millisecond` rounds up.
+        serializer.collect_str(&time.as_nanosecond().div_euclid(1_000_000))
+    }
+}
+
+/// Writes a point in time the way Google does: RFC 3339 in UTC, with no
+/// fractional digits or with three, six or nine of them.
+pub(crate) fn google_datetime<S>(
+    time: &Option<jiff::Timestamp>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    struct GoogleDatetime(jiff::Timestamp);
+
+    impl serde::Serialize for GoogleDatetime {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(self)
+        }
+    }
+
+    impl fmt::Display for GoogleDatetime {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            // `Timestamp` writes as few fractional digits as the value needs.
+            let text = self.0.to_string();
+            let fraction = text.strip_suffix('Z').and_then(|rest| rest.split_once('.'));
+            match fraction {
+                Some((whole, fraction)) => {
+                    let width = fraction.len().div_ceil(3) * 3;
+                    write!(formatter, "{whole}.{fraction:0<width$}Z")
+                }
+                None => formatter.write_str(&text),
+            }
+        }
+    }
+
+    match time {
+        Some(time) => serializer.serialize_some(&GoogleDatetime(*time)),
+        None => serializer.serialize_none(),
     }
 }
 
@@ -316,3 +355,123 @@ macro_rules! string_enum {
 }
 
 pub(crate) use string_enum;
+
+#[cfg(test)]
+mod tests {
+    use std::fmt;
+
+    use serde::Serialize;
+    use serde::ser::{self, Impossible, Serializer};
+
+    use super::google_datetime;
+
+    /// A format that, unlike JSON, writes a value that is there differently
+    /// from a bare value. It reports which of the two it was given.
+    struct TellsSomeApart;
+
+    #[derive(Debug)]
+    struct NotWritten;
+
+    impl fmt::Display for NotWritten {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("not written by this format")
+        }
+    }
+
+    impl std::error::Error for NotWritten {}
+
+    impl ser::Error for NotWritten {
+        fn custom<T: fmt::Display>(_: T) -> Self {
+            Self
+        }
+    }
+
+    macro_rules! not_written {
+        ($($method:ident($($argument:ty),*) -> $ok:ty;)*) => {
+            $(
+                fn $method(self $(, _: $argument)*) -> Result<$ok, NotWritten> {
+                    Err(NotWritten)
+                }
+            )*
+        };
+    }
+
+    impl Serializer for TellsSomeApart {
+        type Ok = &'static str;
+        type Error = NotWritten;
+        type SerializeSeq = Impossible<&'static str, NotWritten>;
+        type SerializeTuple = Impossible<&'static str, NotWritten>;
+        type SerializeTupleStruct = Impossible<&'static str, NotWritten>;
+        type SerializeTupleVariant = Impossible<&'static str, NotWritten>;
+        type SerializeMap = Impossible<&'static str, NotWritten>;
+        type SerializeStruct = Impossible<&'static str, NotWritten>;
+        type SerializeStructVariant = Impossible<&'static str, NotWritten>;
+
+        fn serialize_some<T: Serialize + ?Sized>(self, _: &T) -> Result<&'static str, NotWritten> {
+            Ok("a value that is there")
+        }
+
+        fn serialize_none(self) -> Result<&'static str, NotWritten> {
+            Ok("no value")
+        }
+
+        fn serialize_str(self, _: &str) -> Result<&'static str, NotWritten> {
+            Ok("a bare string")
+        }
+
+        fn serialize_newtype_struct<T: Serialize + ?Sized>(
+            self,
+            _: &'static str,
+            _: &T,
+        ) -> Result<&'static str, NotWritten> {
+            Err(NotWritten)
+        }
+
+        fn serialize_newtype_variant<T: Serialize + ?Sized>(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: &T,
+        ) -> Result<&'static str, NotWritten> {
+            Err(NotWritten)
+        }
+
+        not_written! {
+            serialize_bool(bool) -> &'static str;
+            serialize_i8(i8) -> &'static str;
+            serialize_i16(i16) -> &'static str;
+            serialize_i32(i32) -> &'static str;
+            serialize_i64(i64) -> &'static str;
+            serialize_u8(u8) -> &'static str;
+            serialize_u16(u16) -> &'static str;
+            serialize_u32(u32) -> &'static str;
+            serialize_u64(u64) -> &'static str;
+            serialize_f32(f32) -> &'static str;
+            serialize_f64(f64) -> &'static str;
+            serialize_char(char) -> &'static str;
+            serialize_bytes(&[u8]) -> &'static str;
+            serialize_unit() -> &'static str;
+            serialize_unit_struct(&'static str) -> &'static str;
+            serialize_unit_variant(&'static str, u32, &'static str) -> &'static str;
+            serialize_seq(Option<usize>) -> Self::SerializeSeq;
+            serialize_tuple(usize) -> Self::SerializeTuple;
+            serialize_tuple_struct(&'static str, usize) -> Self::SerializeTupleStruct;
+            serialize_tuple_variant(&'static str, u32, &'static str, usize) -> Self::SerializeTupleVariant;
+            serialize_map(Option<usize>) -> Self::SerializeMap;
+            serialize_struct(&'static str, usize) -> Self::SerializeStruct;
+            serialize_struct_variant(&'static str, u32, &'static str, usize) -> Self::SerializeStructVariant;
+        }
+    }
+
+    #[test]
+    fn writes_a_time_that_is_there_as_one() {
+        let time = jiff::Timestamp::from_millisecond(1_500).unwrap();
+
+        assert_eq!(
+            google_datetime(&Some(time), TellsSomeApart).unwrap(),
+            "a value that is there"
+        );
+        assert_eq!(google_datetime(&None, TellsSomeApart).unwrap(), "no value");
+    }
+}

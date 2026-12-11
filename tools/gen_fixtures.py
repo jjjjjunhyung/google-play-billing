@@ -57,7 +57,8 @@ def sample(schemas, node, name):
     if kind == "string":
         value_format = node.get("format")
         if value_format == "google-datetime":
-            return "2026-01-02T03:04:05.678Z"
+            # A trailing zero, which a time written with too few digits loses.
+            return "2026-01-02T03:04:05.670Z"
         if value_format in ("int64", "uint64"):
             return "42"
         if value_format is not None:

@@ -42,6 +42,12 @@
 //! # }
 //! ```
 //!
+//! # Times
+//!
+//! A point in time is a [`Timestamp`] of the `jiff` crate. The type is
+//! re-exported here, so a caller needs `jiff` in their own dependencies only
+//! for what goes beyond it.
+//!
 //! # Features
 //!
 //! - `client` (on by default): the HTTP client, built on `reqwest`.
@@ -49,6 +55,7 @@
 //!   from Application Default Credentials, through the `gcp_auth` crate.
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
+//! That half also builds for `wasm32-unknown-unknown`.
 //!
 //! # Compatibility
 //!
@@ -67,6 +74,7 @@ pub mod rtdn;
 mod serde_util;
 mod unknown;
 
+pub use jiff::Timestamp;
 pub use unknown::{UnknownCode, UnknownValue};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;

@@ -20,6 +20,14 @@
 //! the value is serialized again. A constant it does not know is kept in the
 //! `Unknown` variant of its enum.
 //!
+//! # Times
+//!
+//! A time is a [`Timestamp`](crate::Timestamp). It is read the way the `jiff`
+//! crate reads one: RFC 3339, which is what Google sends, with any offset
+//! and up to nine fractional digits, and also the ISO 8601 forms close to
+//! it, such as a time without seconds. It is written the way Google writes
+//! it: in UTC, with no fractional digits or with three, six or nine.
+//!
 //! # Logging
 //!
 //! A purchase holds values that identify it or its buyer: the linked and
@@ -28,6 +36,8 @@
 //! `Debug` output of a purchase contains them, so keep it out of your logs.
 
 mod common;
+#[cfg(feature = "client")]
+pub(crate) mod members;
 mod product;
 mod subscription;
 

@@ -15,20 +15,21 @@ exclude = [".github/", "tools/"]
 [features]
 default = ["client", "gcp-auth"]
 # The HTTP client for the purchases part of the Google Play Developer API.
-client = ["dep:reqwest"]
+client = ["dep:reqwest", "dep:serde_path_to_error"]
 # Access tokens from a service account key or Application Default Credentials.
 gcp-auth = ["client", "dep:gcp_auth", "dep:http"]
 
 # The lower bounds are checked by the minimal-versions job in CI.
 [dependencies]
 base64 = "0.23"
-chrono = { version = "0.4.38", default-features = false, features = ["std", "serde"] }
 gcp_auth = { version = "0.13", optional = true }
 # Only for the parser gcp_auth hands the token_uri of a key to.
 http = { version = "1.1", optional = true }
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"], optional = true }
 serde = { version = "1.0.221", features = ["derive"] }
 serde_json = "1.0.60"
+serde_path_to_error = { version = "0.1.20", optional = true }
 thiserror = "2.0.3"
 
 [dev-dependencies]

@@ -16,8 +16,12 @@ const PACKAGE: &str = "com.some.thing";
 const PURCHASES: &str = "/androidpublisher/v3/applications/com.some.thing/purchases";
 
 fn client_for(base_url: String) -> Client {
+    client_with_access_token(base_url, "test-token")
+}
+
+fn client_with_access_token(base_url: String, access_token: &str) -> Client {
     Client::builder()
-        .token_source(StaticToken::new("test-token"))
+        .token_source(StaticToken::new(access_token))
         .base_url(base_url)
         .build()
         .expect("the client should build")
@@ -319,6 +323,133 @@ async fn reports_a_success_body_it_cannot_decode() {
     assert!(error.as_api_error().is_none());
 }
 
+#[tokio::test]
+async fn decode_error_names_the_member_it_stopped_at() {
+    let server = server_answering(
+        200,
+        r#"{ "lineItems": [{ "productId": "monthly001" }, { "expiryTime": "soon" }] }"#,
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "the response is not what this crate expects at `lineItems[1].expiryTime` \
+         (line 1, column 69)"
+    );
+}
+
+#[tokio::test]
+async fn decode_error_does_not_quote_the_body() {
+    // The quote in the token shows that the token is kept out whatever a
+    // parser would do to it when quoting.
+    let token = "S3CR3T\"T0K3N";
+    let in_json = "S3CR3T\\\"T0K3N";
+    let bodies = [
+        // A value the time parser quotes in its own error.
+        format!(r#"{{ "startTime": "2026-03-04T05:06:07Z{in_json}" }}"#),
+        // A value of the wrong type, which the JSON parser quotes.
+        format!(r#"{{ "lineItems": "{in_json}" }}"#),
+        format!(r#"{{ "lineItems": [{{ "autoRenewingPlan": "{in_json}" }}] }}"#),
+        // A key on the way to the place the parser stopped at: the purchase
+        // token, and the access token of the request.
+        format!(r#"{{ "{in_json}": [1, 2, }}"#),
+        r#"{ "Bearer test-token": [1, 2, }"#.to_owned(),
+        r#"{ "lineItems": [{ "test-token": { "S3CR3T": } }] }"#.to_owned(),
+        // Something after the value.
+        format!(r#"{{}} "{in_json}""#),
+    ];
+
+    for body in bodies {
+        let server = server_answering(200, &body).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get(token)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Decode(_)), "{body}: {error:?}");
+        let text = all_text(&error);
+        for secret in ["S3CR3T", "T0K3N", "test-token"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn decode_error_does_not_reveal_a_token_that_reads_like_a_member_name() {
+    // A server that repeats a token of the request as a key of its answer.
+    // Nothing keeps a token from reading like a member name, and a member
+    // name is what the error shows.
+    let mut said = Vec::new();
+    for token in ["lineItems", "startTime"] {
+        let server = server_answering(200, &format!(r#"{{ "{token}": false }}"#)).await;
+
+        let as_purchase_token = client_for(server.uri())
+            .app(PACKAGE)
+            .subscriptions()
+            .get(token)
+            .await
+            .unwrap_err();
+        let as_access_token = client_with_access_token(server.uri(), token)
+            .app(PACKAGE)
+            .subscriptions()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        for (error, stand_in) in [
+            (as_purchase_token, "[purchase token]"),
+            (as_access_token, "[access token]"),
+        ] {
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            assert_eq!(
+                error.source().unwrap().to_string(),
+                format!(
+                    "the response is not what this crate expects at `{stand_in}` \
+                     (line 1, column 20)"
+                )
+            );
+            let text = all_text(&error);
+            assert!(!text.contains(token), "{token} in {text}");
+            said.push(text);
+        }
+    }
+
+    // The error does not tell one token from the other.
+    assert_eq!(said[0], said[2]);
+    assert_eq!(said[1], said[3]);
+}
+
+#[tokio::test]
+async fn decode_error_shows_a_key_it_does_not_know_as_a_question_mark() {
+    let server = server_answering(200, r#"{ "lineItems": [{ "notAMember": { "x": } }] }"#).await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "the response is not valid JSON at `lineItems[0].?` (line 1, column 40)"
+    );
+}
+
 struct NoCredentials;
 
 impl TokenSource for NoCredentials {
@@ -451,6 +582,98 @@ async fn error_does_not_reveal_a_purchase_token_the_server_echoes() {
             assert!(!text.contains(spelling), "{spelling} in {text}");
         }
     }
+}
+
+#[tokio::test]
+async fn error_does_not_reveal_an_access_token_the_server_echoes() {
+    let access_token = "ya29.S3CR3T/ACC3SS";
+    let bodies = [
+        // A proxy that quotes the request headers in its own error page.
+        format!("<html>401 for a request with Authorization: Bearer {access_token}</html>"),
+        // Percent-encoded.
+        "no access for ya29.S3CR3T%2FACC3SS".to_owned(),
+        // Google's format, with the token in every member.
+        json!({
+            "error": {
+                "code": 401,
+                "message": format!("bad credentials {access_token}"),
+                "status": format!("STATUS {access_token}"),
+                "errors": [{
+                    "message": format!("bad credentials {access_token}"),
+                    "domain": format!("domain {access_token}"),
+                    "reason": "reason ya29.S3CR3T%2fACC3SS"
+                }]
+            }
+        })
+        .to_string(),
+        // Both tokens of the request in one body.
+        format!("{access_token} may not read PURCH4SE_T0K3N"),
+    ];
+
+    for body in bodies {
+        let server = server_answering(401, &body).await;
+        let client = client_with_access_token(server.uri(), access_token);
+
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get("PURCH4SE_T0K3N")
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.as_api_error().map(|api| api.status), Some(401));
+        let text = all_text(&error);
+        assert!(text.contains("[access token]"), "{body}\n{text}");
+        for spelling in ["S3CR3T", "ACC3SS", "PURCH4SE"] {
+            assert!(!text.contains(spelling), "{spelling} in {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_does_not_reveal_a_token_spelled_over_the_other_one() {
+    // The end of the access token is the beginning of the purchase token, and
+    // the answer holds the two as one run of text.
+    let server = server_answering(401, "refused: ya29.ACC3SS-SH4R3D-PURCH4SE").await;
+    let client = client_with_access_token(server.uri(), "ya29.ACC3SS-SH4R3D");
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("SH4R3D-PURCH4SE")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.as_api_error().expect("an API error").message,
+        "refused: [access token]"
+    );
+    let text = all_text(&error);
+    for part in ["ACC3SS", "SH4R3D", "PURCH4SE"] {
+        assert!(!text.contains(part), "{part} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn error_shows_where_each_token_of_the_request_stood() {
+    let server = server_answering(
+        401,
+        "GET /tokens/PURCH4SE_T0K3N with Authorization: Bearer ya29.ACC3SS was refused",
+    )
+    .await;
+    let client = client_with_access_token(server.uri(), "ya29.ACC3SS");
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCH4SE_T0K3N")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.as_api_error().expect("an API error").message,
+        "GET /tokens/[purchase token] with Authorization: Bearer [access token] was refused"
+    );
 }
 
 #[tokio::test]

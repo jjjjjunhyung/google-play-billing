@@ -1,6 +1,4 @@
-use std::time::SystemTime;
-
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{AcknowledgementState, Money};
@@ -25,8 +23,11 @@ pub struct SubscriptionPurchaseV2 {
     pub line_items: Vec<SubscriptionPurchaseLineItem>,
     /// When the subscription was granted. Absent while the first payment is
     /// pending.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub start_time: Option<Timestamp>,
     /// The current state of the subscription.
     #[serde(skip_serializing_if = "is_default")]
     pub subscription_state: SubscriptionState,
@@ -72,7 +73,7 @@ pub struct SubscriptionPurchaseV2 {
 
 impl SubscriptionPurchaseV2 {
     /// The latest expiry time among the items of the purchase.
-    pub fn expiry_time(&self) -> Option<DateTime<Utc>> {
+    pub fn expiry_time(&self) -> Option<Timestamp> {
         self.line_items
             .iter()
             .filter_map(|item| item.expiry_time)
@@ -93,20 +94,33 @@ impl SubscriptionPurchaseV2 {
     /// the [`expiry_time`](SubscriptionPurchaseLineItem::expiry_time) and the
     /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
     /// of each line item as well.
-    pub fn grants_access_at(&self, now: DateTime<Utc>) -> bool {
-        match self.subscription_state {
-            SubscriptionState::Active | SubscriptionState::InGracePeriod => true,
-            SubscriptionState::Canceled => self.expiry_time().is_some_and(|expiry| expiry > now),
-            _ => false,
-        }
+    pub fn grants_access_at(&self, now: Timestamp) -> bool {
+        self.grants_access_when(|| now)
     }
 
     /// Whether the purchase entitles the user to the subscription right now.
     ///
     /// See [`grants_access_at`](Self::grants_access_at). The purchase is a
     /// snapshot, so fetch it again rather than keeping it around.
+    ///
+    /// The system clock is read only for a cancelled subscription. A clock
+    /// set beyond the years a [`Timestamp`] holds counts as the earliest or
+    /// the latest time there is.
+    ///
+    /// On `wasm32-unknown-unknown` the standard library has no clock. There
+    /// the time comes from `jiff`, which reads it from JavaScript if its `js`
+    /// feature is on and panics if it is not.
     pub fn grants_access(&self) -> bool {
-        self.grants_access_at(SystemTime::now().into())
+        self.grants_access_when(clock::now)
+    }
+
+    /// The time is asked for only where the answer depends on it.
+    fn grants_access_when(&self, now: impl FnOnce() -> Timestamp) -> bool {
+        match self.subscription_state {
+            SubscriptionState::Active | SubscriptionState::InGracePeriod => true,
+            SubscriptionState::Canceled => self.expiry_time().is_some_and(|expiry| expiry > now()),
+            _ => false,
+        }
     }
 
     /// Whether the purchase should be acknowledged.
@@ -173,8 +187,11 @@ pub struct SubscriptionPurchaseLineItem {
     pub product_id: Option<String>,
     /// When the item expired, or will expire unless it is extended, for
     /// example by a renewal.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expiry_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub expiry_time: Option<Timestamp>,
     /// Present if the item renews automatically.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_renewing_plan: Option<AutoRenewingPlan>,
@@ -239,8 +256,11 @@ pub struct AutoRenewingPlan {
 #[non_exhaustive]
 pub struct PrepaidPlan {
     /// When top-up purchases become possible. Absent once the plan expired.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub allow_extend_after_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub allow_extend_after_time: Option<Timestamp>,
 }
 
 /// The base plan and offer of a line item.
@@ -410,8 +430,11 @@ pub struct DeveloperTargetedOffer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<String>,
     /// When the targeting was activated.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub activate_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub activate_time: Option<Timestamp>,
 }
 
 /// A price change of a subscription item.
@@ -430,8 +453,11 @@ pub struct SubscriptionItemPriceChangeDetails {
     pub price_change_state: PriceChangeState,
     /// The renewal at which the new price starts to apply. It can move later,
     /// for example because of a pause. Present until the change takes effect.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_new_price_charge_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub expected_new_price_charge_time: Option<Timestamp>,
 }
 
 string_enum! {
@@ -477,8 +503,11 @@ pub struct PriceStepUpConsentDetails {
     pub new_price: Option<Money>,
     /// When the consent is due. Without it by then, the subscription is
     /// cancelled.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub consent_deadline_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub consent_deadline_time: Option<Timestamp>,
 }
 
 string_enum! {
@@ -554,8 +583,11 @@ pub struct TransitionInfo {
     pub price: Option<Money>,
     /// When the transition is expected. It can move later, for example
     /// because of a pause or an account hold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_transition_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub expected_transition_time: Option<Timestamp>,
 }
 
 string_enum! {
@@ -580,8 +612,11 @@ string_enum! {
 #[non_exhaustive]
 pub struct PausedStateContext {
     /// When the subscription resumes automatically.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_resume_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub auto_resume_time: Option<Timestamp>,
 }
 
 /// Details of a cancelled or expired subscription. One member is set.
@@ -610,8 +645,11 @@ pub struct CanceledStateContext {
 pub struct UserInitiatedCancellation {
     /// When the user cancelled. Access can continue after this time: the
     /// expiry time of the line items decides.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cancel_time: Option<DateTime<Utc>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub cancel_time: Option<Timestamp>,
     /// What the user answered in the cancellation survey.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancel_survey_result: Option<CancelSurveyResult>,
@@ -754,4 +792,74 @@ pub struct OutOfAppPurchaseContext {
     /// The identifiers attached to that expired subscription.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expired_external_account_identifiers: Option<ExternalAccountIdentifiers>,
+}
+
+/// The clock [`SubscriptionPurchaseV2::grants_access`] reads.
+#[cfg(not(all(
+    any(target_arch = "wasm32", target_arch = "wasm64"),
+    target_os = "unknown"
+)))]
+mod clock {
+    use std::time::SystemTime;
+
+    use jiff::Timestamp;
+
+    pub(super) fn now() -> Timestamp {
+        timestamp_of(SystemTime::now())
+    }
+
+    /// What a system clock shows, as a [`Timestamp`].
+    ///
+    /// `Timestamp::now` panics on a clock set beyond the years a `Timestamp`
+    /// holds. Such a clock reads as the earliest or the latest time there is
+    /// instead, which is all a comparison with an expiry time needs.
+    fn timestamp_of(clock: SystemTime) -> Timestamp {
+        Timestamp::try_from(clock).unwrap_or(if clock < SystemTime::UNIX_EPOCH {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::time::{Duration, SystemTime};
+
+        use jiff::Timestamp;
+
+        use super::timestamp_of;
+
+        #[test]
+        fn reads_a_clock_set_beyond_the_years_a_timestamp_holds() {
+            // About 12,000 years to either side of 1970.
+            let far = Duration::from_secs(400_000_000_000);
+            let near = SystemTime::UNIX_EPOCH + Duration::from_millis(1_500);
+
+            assert_eq!(
+                timestamp_of(near),
+                Timestamp::from_millisecond(1_500).unwrap()
+            );
+            if let Some(late) = SystemTime::UNIX_EPOCH.checked_add(far) {
+                assert_eq!(timestamp_of(late), Timestamp::MAX);
+            }
+            if let Some(early) = SystemTime::UNIX_EPOCH.checked_sub(far) {
+                assert_eq!(timestamp_of(early), Timestamp::MIN);
+            }
+        }
+    }
+}
+
+/// The clock [`SubscriptionPurchaseV2::grants_access`] reads where the
+/// standard library has none.
+///
+/// On `wasm32-unknown-unknown` only `jiff` can tell the time. It asks
+/// JavaScript if its `js` feature is on, and panics if it is not.
+#[cfg(all(
+    any(target_arch = "wasm32", target_arch = "wasm64"),
+    target_os = "unknown"
+))]
+mod clock {
+    pub(super) fn now() -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
 }

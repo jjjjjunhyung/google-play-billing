@@ -9,7 +9,7 @@
         "reason": "CANCEL_SURVEY_REASON_NOT_ENOUGH_USAGE",
         "reasonUserInput": "reasonUserInput-value"
       },
-      "cancelTime": "2026-01-02T03:04:05.678Z"
+      "cancelTime": "2026-01-02T03:04:05.670Z"
     }
   },
   "etag": "etag-value",
@@ -39,7 +39,7 @@
           "offerId": "offerId-value",
           "productId": "productId-value",
           "transitionInfo": {
-            "expectedTransitionTime": "2026-01-02T03:04:05.678Z",
+            "expectedTransitionTime": "2026-01-02T03:04:05.670Z",
             "price": {
               "currencyCode": "currencyCode-value",
               "nanos": 7,
@@ -49,7 +49,7 @@
           }
         },
         "priceChangeDetails": {
-          "expectedNewPriceChargeTime": "2026-01-02T03:04:05.678Z",
+          "expectedNewPriceChargeTime": "2026-01-02T03:04:05.670Z",
           "newPrice": {
             "currencyCode": "currencyCode-value",
             "nanos": 7,
@@ -59,7 +59,7 @@
           "priceChangeState": "OUTSTANDING"
         },
         "priceStepUpConsentDetails": {
-          "consentDeadlineTime": "2026-01-02T03:04:05.678Z",
+          "consentDeadlineTime": "2026-01-02T03:04:05.670Z",
           "newPrice": {
             "currencyCode": "currencyCode-value",
             "nanos": 7,
@@ -79,11 +79,11 @@
       },
       "developerTargetedOffers": [
         {
-          "activateTime": "2026-01-02T03:04:05.678Z",
+          "activateTime": "2026-01-02T03:04:05.670Z",
           "offerId": "offerId-value"
         }
       ],
-      "expiryTime": "2026-01-02T03:04:05.678Z",
+      "expiryTime": "2026-01-02T03:04:05.670Z",
       "itemReplacement": {
         "basePlanId": "basePlanId-value",
         "offerId": "offerId-value",
@@ -107,7 +107,7 @@
         }
       },
       "prepaidPlan": {
-        "allowExtendAfterTime": "2026-01-02T03:04:05.678Z"
+        "allowExtendAfterTime": "2026-01-02T03:04:05.670Z"
       },
       "productId": "productId-value",
       "signupPromotion": {
@@ -133,10 +133,10 @@
     "expiredPurchaseToken": "expiredPurchaseToken-value"
   },
   "pausedStateContext": {
-    "autoResumeTime": "2026-01-02T03:04:05.678Z"
+    "autoResumeTime": "2026-01-02T03:04:05.670Z"
   },
   "regionCode": "regionCode-value",
-  "startTime": "2026-01-02T03:04:05.678Z",
+  "startTime": "2026-01-02T03:04:05.670Z",
   "subscribeWithGoogleInfo": {
     "emailAddress": "emailAddress-value",
     "familyName": "familyName-value",

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::{DeveloperNotification, ParseError};
@@ -35,7 +35,7 @@ pub struct PubsubMessage {
     /// handled if a repeated delivery would be harmful.
     pub message_id: String,
     /// When Pub/Sub received the message.
-    pub publish_time: Option<DateTime<Utc>>,
+    pub publish_time: Option<Timestamp>,
     /// Attributes the publisher set on the message.
     pub attributes: HashMap<String, String>,
     /// Ordering key, if the publisher set one.
@@ -87,9 +87,9 @@ struct WireMessage {
     #[serde(default, rename = "message_id")]
     message_id_snake: Option<String>,
     #[serde(default, rename = "publishTime")]
-    publish_time_camel: Option<DateTime<Utc>>,
+    publish_time_camel: Option<Timestamp>,
     #[serde(default, rename = "publish_time")]
-    publish_time_snake: Option<DateTime<Utc>>,
+    publish_time_snake: Option<Timestamp>,
     #[serde(default)]
     attributes: Option<HashMap<String, String>>,
     #[serde(default, rename = "orderingKey")]
