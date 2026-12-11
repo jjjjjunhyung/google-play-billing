@@ -1,0 +1,198 @@
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use super::AcknowledgementState;
+use crate::serde_util::{is_default, string_enum};
+
+/// The state of a one-time product purchase, as returned by
+/// `purchases.productsv2.getproductpurchasev2`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ProductPurchaseV2 {
+    /// Resource kind, `androidpublisher#productPurchaseV2`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The items of the purchase.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub product_line_item: Vec<ProductLineItem>,
+    /// The purchase state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purchase_state_context: Option<PurchaseStateContext>,
+    /// When the payment completed. Absent while the purchase is pending.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub purchase_completion_time: Option<Timestamp>,
+    /// ID of the order. Absent if the purchase has no order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
+    /// Whether the purchase has been acknowledged.
+    #[serde(skip_serializing_if = "is_default")]
+    pub acknowledgement_state: AcknowledgementState,
+    /// The obfuscated ID of the user's account in the app, if the app set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_external_account_id: Option<String>,
+    /// The obfuscated ID of the user's profile in the app, if the app set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_external_profile_id: Option<String>,
+    /// ISO 3166-1 alpha-2 billing region of the user when the product was
+    /// granted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_code: Option<String>,
+    /// Present only for a test purchase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_purchase_context: Option<TestPurchaseContext>,
+}
+
+impl ProductPurchaseV2 {
+    /// The purchase state, [`Unspecified`](PurchaseState::Unspecified) if the
+    /// response carries none.
+    pub fn purchase_state(&self) -> PurchaseState {
+        self.purchase_state_context
+            .as_ref()
+            .map(|context| context.purchase_state.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the payment completed.
+    ///
+    /// Google's guidance is to give the user the product only in this state,
+    /// not while the purchase is pending.
+    pub fn is_purchased(&self) -> bool {
+        self.purchase_state() == PurchaseState::Purchased
+    }
+
+    /// Whether the purchase should be acknowledged or consumed.
+    ///
+    /// True while the purchase is paid for and unacknowledged. Consuming a
+    /// purchase also acknowledges it. Acknowledge or consume only once the
+    /// product is recorded for the user. Google Play refunds and revokes a
+    /// purchase that stays unacknowledged for three days.
+    pub fn needs_acknowledgement(&self) -> bool {
+        self.is_purchased() && self.acknowledgement_state == AcknowledgementState::Pending
+    }
+}
+
+/// The purchase state of a one-time product purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct PurchaseStateContext {
+    /// The purchase state.
+    #[serde(skip_serializing_if = "is_default")]
+    pub purchase_state: PurchaseState,
+}
+
+string_enum! {
+    /// The state of a one-time product purchase.
+    pub enum PurchaseState {
+        /// Not specified.
+        Unspecified => "PURCHASE_STATE_UNSPECIFIED",
+        /// The payment completed.
+        Purchased => "PURCHASED",
+        /// The purchase was cancelled.
+        Cancelled => "CANCELLED",
+        /// The payment has not completed yet.
+        Pending => "PENDING",
+    }
+}
+
+/// One item of a one-time product purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ProductLineItem {
+    /// Product ID of the purchased product.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    /// The offer the item was bought with and its state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_offer_details: Option<ProductOfferDetails>,
+}
+
+/// The offer of a one-time product line item and its state.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ProductOfferDetails {
+    /// ID of the purchase option.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purchase_option_id: Option<String>,
+    /// ID of the offer. Present only for offers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_id: Option<String>,
+    /// The offer token the purchase was made with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_token: Option<String>,
+    /// The latest tags of the offer, including those inherited from the
+    /// purchase option.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offer_tags: Vec<String>,
+    /// Quantity that was purchased.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<i32>,
+    /// Quantity that has not been refunded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refundable_quantity: Option<i32>,
+    /// Whether the item has been consumed.
+    #[serde(skip_serializing_if = "is_default")]
+    pub consumption_state: ConsumptionState,
+    /// Present only for a rental.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rent_offer_details: Option<RentOfferDetails>,
+    /// Present only for a preorder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preorder_offer_details: Option<PreorderOfferDetails>,
+}
+
+string_enum! {
+    /// Whether a one-time product has been consumed.
+    pub enum ConsumptionState {
+        /// Not specified.
+        Unspecified => "CONSUMPTION_STATE_UNSPECIFIED",
+        /// Not consumed yet.
+        YetToBeConsumed => "CONSUMPTION_STATE_YET_TO_BE_CONSUMED",
+        /// Consumed.
+        Consumed => "CONSUMPTION_STATE_CONSUMED",
+    }
+}
+
+/// Marks a rental.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RentOfferDetails {}
+
+/// Details of a preorder.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct PreorderOfferDetails {
+    /// When the preordered item is released.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub preorder_release_time: Option<Timestamp>,
+}
+
+/// Details of a test purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct TestPurchaseContext {
+    /// The form of payment the test purchase used.
+    #[serde(skip_serializing_if = "is_default")]
+    pub fop_type: FopType,
+}
+
+string_enum! {
+    /// The form of payment of a test purchase.
+    pub enum FopType {
+        /// Not specified.
+        Unspecified => "FOP_TYPE_UNSPECIFIED",
+        /// A test card.
+        Test => "TEST",
+    }
+}

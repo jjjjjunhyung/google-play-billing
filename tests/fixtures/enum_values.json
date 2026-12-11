@@ -1,0 +1,87 @@
+{
+  "CancelSurveyResult.reason": [
+    "CANCEL_SURVEY_REASON_UNSPECIFIED",
+    "CANCEL_SURVEY_REASON_NOT_ENOUGH_USAGE",
+    "CANCEL_SURVEY_REASON_TECHNICAL_ISSUES",
+    "CANCEL_SURVEY_REASON_COST_RELATED",
+    "CANCEL_SURVEY_REASON_FOUND_BETTER_APP",
+    "CANCEL_SURVEY_REASON_OTHERS"
+  ],
+  "ItemReplacement.replacementMode": [
+    "REPLACEMENT_MODE_UNSPECIFIED",
+    "WITH_TIME_PRORATION",
+    "CHARGE_PRORATED_PRICE",
+    "WITHOUT_PRORATION",
+    "CHARGE_FULL_PRICE",
+    "DEFERRED",
+    "KEEP_EXISTING"
+  ],
+  "PriceStepUpConsentDetails.state": [
+    "CONSENT_STATE_UNSPECIFIED",
+    "PENDING",
+    "CONFIRMED",
+    "COMPLETED"
+  ],
+  "ProductOfferDetails.consumptionState": [
+    "CONSUMPTION_STATE_UNSPECIFIED",
+    "CONSUMPTION_STATE_YET_TO_BE_CONSUMED",
+    "CONSUMPTION_STATE_CONSUMED"
+  ],
+  "ProductPurchaseV2.acknowledgementState": [
+    "ACKNOWLEDGEMENT_STATE_UNSPECIFIED",
+    "ACKNOWLEDGEMENT_STATE_PENDING",
+    "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
+  ],
+  "ProrationPeriodOfferPhase.originalOfferPhaseType": [
+    "ORIGINAL_OFFER_PHASE_TYPE_UNSPECIFIED",
+    "BASE",
+    "INTRODUCTORY",
+    "FREE_TRIAL"
+  ],
+  "PurchaseStateContext.purchaseState": [
+    "PURCHASE_STATE_UNSPECIFIED",
+    "PURCHASED",
+    "CANCELLED",
+    "PENDING"
+  ],
+  "SubscriptionItemPriceChangeDetails.priceChangeMode": [
+    "PRICE_CHANGE_MODE_UNSPECIFIED",
+    "PRICE_DECREASE",
+    "PRICE_INCREASE",
+    "OPT_OUT_PRICE_INCREASE"
+  ],
+  "SubscriptionItemPriceChangeDetails.priceChangeState": [
+    "PRICE_CHANGE_STATE_UNSPECIFIED",
+    "OUTSTANDING",
+    "CONFIRMED",
+    "APPLIED",
+    "CANCELED"
+  ],
+  "SubscriptionPurchaseV2.acknowledgementState": [
+    "ACKNOWLEDGEMENT_STATE_UNSPECIFIED",
+    "ACKNOWLEDGEMENT_STATE_PENDING",
+    "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
+  ],
+  "SubscriptionPurchaseV2.subscriptionState": [
+    "SUBSCRIPTION_STATE_UNSPECIFIED",
+    "SUBSCRIPTION_STATE_PENDING",
+    "SUBSCRIPTION_STATE_ACTIVE",
+    "SUBSCRIPTION_STATE_PAUSED",
+    "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+    "SUBSCRIPTION_STATE_ON_HOLD",
+    "SUBSCRIPTION_STATE_CANCELED",
+    "SUBSCRIPTION_STATE_EXPIRED",
+    "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED"
+  ],
+  "TestPurchaseContext.fopType": [
+    "FOP_TYPE_UNSPECIFIED",
+    "TEST"
+  ],
+  "TransitionInfo.transitionState": [
+    "TRANSITION_STATE_UNSPECIFIED",
+    "SCHEDULED",
+    "IN_PROGRESS",
+    "COMPLETED",
+    "CANCELED"
+  ]
+}

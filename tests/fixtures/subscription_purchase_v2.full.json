@@ -1,0 +1,149 @@
+{
+  "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+  "canceledStateContext": {
+    "developerInitiatedCancellation": {},
+    "replacementCancellation": {},
+    "systemInitiatedCancellation": {},
+    "userInitiatedCancellation": {
+      "cancelSurveyResult": {
+        "reason": "CANCEL_SURVEY_REASON_NOT_ENOUGH_USAGE",
+        "reasonUserInput": "reasonUserInput-value"
+      },
+      "cancelTime": "2026-01-02T03:04:05.670Z"
+    }
+  },
+  "etag": "etag-value",
+  "externalAccountIdentifiers": {
+    "externalAccountId": "externalAccountId-value",
+    "obfuscatedExternalAccountId": "obfuscatedExternalAccountId-value",
+    "obfuscatedExternalProfileId": "obfuscatedExternalProfileId-value"
+  },
+  "inGracePeriodStateContext": {
+    "renewalDeclined": {
+      "pendingOrderId": "pendingOrderId-value"
+    }
+  },
+  "kind": "kind-value",
+  "lineItems": [
+    {
+      "autoRenewingPlan": {
+        "autoRenewEnabled": true,
+        "installmentDetails": {
+          "initialCommittedPaymentsCount": 7,
+          "pendingCancellation": {},
+          "remainingCommittedPaymentsCount": 7,
+          "subsequentCommittedPaymentsCount": 7
+        },
+        "planTransitionDetails": {
+          "basePlanId": "basePlanId-value",
+          "offerId": "offerId-value",
+          "productId": "productId-value",
+          "transitionInfo": {
+            "expectedTransitionTime": "2026-01-02T03:04:05.670Z",
+            "price": {
+              "currencyCode": "currencyCode-value",
+              "nanos": 7,
+              "units": "42"
+            },
+            "transitionState": "SCHEDULED"
+          }
+        },
+        "priceChangeDetails": {
+          "expectedNewPriceChargeTime": "2026-01-02T03:04:05.670Z",
+          "newPrice": {
+            "currencyCode": "currencyCode-value",
+            "nanos": 7,
+            "units": "42"
+          },
+          "priceChangeMode": "PRICE_DECREASE",
+          "priceChangeState": "OUTSTANDING"
+        },
+        "priceStepUpConsentDetails": {
+          "consentDeadlineTime": "2026-01-02T03:04:05.670Z",
+          "newPrice": {
+            "currencyCode": "currencyCode-value",
+            "nanos": 7,
+            "units": "42"
+          },
+          "state": "PENDING"
+        },
+        "recurringPrice": {
+          "currencyCode": "currencyCode-value",
+          "nanos": 7,
+          "units": "42"
+        }
+      },
+      "deferredItemRemoval": {},
+      "deferredItemReplacement": {
+        "productId": "productId-value"
+      },
+      "developerTargetedOffers": [
+        {
+          "activateTime": "2026-01-02T03:04:05.670Z",
+          "offerId": "offerId-value"
+        }
+      ],
+      "expiryTime": "2026-01-02T03:04:05.670Z",
+      "itemReplacement": {
+        "basePlanId": "basePlanId-value",
+        "offerId": "offerId-value",
+        "productId": "productId-value",
+        "replacementMode": "WITH_TIME_PRORATION"
+      },
+      "latestSuccessfulOrderId": "latestSuccessfulOrderId-value",
+      "offerDetails": {
+        "basePlanId": "basePlanId-value",
+        "offerId": "offerId-value",
+        "offerTags": [
+          "offerTags-value"
+        ]
+      },
+      "offerPhase": {
+        "basePrice": {},
+        "freeTrial": {},
+        "introductoryPrice": {},
+        "prorationPeriod": {
+          "originalOfferPhaseType": "BASE"
+        }
+      },
+      "prepaidPlan": {
+        "allowExtendAfterTime": "2026-01-02T03:04:05.670Z"
+      },
+      "productId": "productId-value",
+      "signupPromotion": {
+        "oneTimeCode": {},
+        "vanityCode": {
+          "promotionCode": "promotionCode-value"
+        }
+      }
+    }
+  ],
+  "linkedPurchaseToken": "linkedPurchaseToken-value",
+  "onHoldStateContext": {
+    "renewalDeclined": {
+      "pendingOrderId": "pendingOrderId-value"
+    }
+  },
+  "outOfAppPurchaseContext": {
+    "expiredExternalAccountIdentifiers": {
+      "externalAccountId": "externalAccountId-value",
+      "obfuscatedExternalAccountId": "obfuscatedExternalAccountId-value",
+      "obfuscatedExternalProfileId": "obfuscatedExternalProfileId-value"
+    },
+    "expiredPurchaseToken": "expiredPurchaseToken-value"
+  },
+  "pausedStateContext": {
+    "autoResumeTime": "2026-01-02T03:04:05.670Z"
+  },
+  "regionCode": "regionCode-value",
+  "startTime": "2026-01-02T03:04:05.670Z",
+  "subscribeWithGoogleInfo": {
+    "emailAddress": "emailAddress-value",
+    "familyName": "familyName-value",
+    "givenName": "givenName-value",
+    "profileId": "profileId-value",
+    "profileName": "profileName-value"
+  },
+  "subscriptionState": "SUBSCRIPTION_STATE_PENDING",
+  "testPurchase": {}
+}

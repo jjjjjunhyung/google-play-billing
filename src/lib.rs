@@ -1,0 +1,85 @@
+//! Unofficial server-side library for [Google Play Billing].
+//!
+//! This crate is for backends that sell subscriptions or one-time products
+//! through Google Play. It is not affiliated with or endorsed by Google.
+//!
+//! # What is here
+//!
+//! - [`rtdn`]: parsing of real-time developer notifications, the Cloud Pub/Sub
+//!   messages Google Play sends when a purchase changes.
+//! - [`purchases`]: the subscription and one-time product purchase resources
+//!   of the Google Play Developer API, with the checks a backend needs: does
+//!   the purchase give access, does it still need to be acknowledged.
+#![cfg_attr(
+    feature = "client",
+    doc = "- [`client`]: an HTTP client that fetches those resources and acknowledges or consumes purchases."
+)]
+#![cfg_attr(
+    not(feature = "client"),
+    doc = "- `client`, behind the feature of the same name: an HTTP client that fetches those resources and acknowledges or consumes purchases."
+)]
+//!
+//! A notification says only that a purchase changed, so the three are used
+//! together: parse the notification, fetch the purchase it names, act on its
+//! state.
+//!
+#![cfg_attr(feature = "client", doc = "```no_run")]
+#![cfg_attr(not(feature = "client"), doc = "```ignore")]
+//! use google_play_billing::client::Client;
+//! use google_play_billing::rtdn::{Notification, PushEnvelope};
+//!
+//! # async fn example(client: Client, body: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+//! let notification = PushEnvelope::from_slice(body)?.notification()?;
+//! let app = client.app(&notification.package_name);
+//!
+//! if let Notification::Subscription(change) = &notification.payload {
+//!     let purchase = app.subscriptions().get(&change.purchase_token).await?;
+//!     if purchase.grants_access() {
+//!         // Record the subscription for the user it belongs to.
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Times
+//!
+//! A point in time is a [`Timestamp`] of the `jiff` crate. The type is
+//! re-exported here, so a caller needs `jiff` in their own dependencies only
+//! for what goes beyond it.
+//!
+//! # Features
+//!
+//! - `client` (on by default): the HTTP client, built on `reqwest`.
+//! - `gcp-auth` (on by default): access tokens from a service account key or
+//!   from Application Default Credentials, through the `gcp_auth` crate.
+//!
+//! Without them the crate only parses, and pulls in no HTTP or TLS stack.
+//! That half also builds for `wasm32-unknown-unknown`.
+//!
+//! # Compatibility
+//!
+//! Google extends its formats without notice. Types that mirror them are
+//! `#[non_exhaustive]`, and values this crate does not know parse to an
+//! `Unknown` variant instead of an error.
+//!
+//! [Google Play Billing]: https://developer.android.com/google/play/billing
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(feature = "client")]
+pub mod client;
+pub mod purchases;
+pub mod rtdn;
+mod serde_util;
+mod unknown;
+
+pub use jiff::Timestamp;
+pub use unknown::{UnknownCode, UnknownValue};
+
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+// Compiles the code blocks of the README as doctests. They use the client.
+#[cfg(all(doctest, feature = "gcp-auth"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

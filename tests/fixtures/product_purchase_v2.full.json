@@ -1,0 +1,35 @@
+{
+  "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+  "kind": "kind-value",
+  "obfuscatedExternalAccountId": "obfuscatedExternalAccountId-value",
+  "obfuscatedExternalProfileId": "obfuscatedExternalProfileId-value",
+  "orderId": "orderId-value",
+  "productLineItem": [
+    {
+      "productId": "productId-value",
+      "productOfferDetails": {
+        "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED",
+        "offerId": "offerId-value",
+        "offerTags": [
+          "offerTags-value"
+        ],
+        "offerToken": "offerToken-value",
+        "preorderOfferDetails": {
+          "preorderReleaseTime": "2026-01-02T03:04:05.670Z"
+        },
+        "purchaseOptionId": "purchaseOptionId-value",
+        "quantity": 7,
+        "refundableQuantity": 7,
+        "rentOfferDetails": {}
+      }
+    }
+  ],
+  "purchaseCompletionTime": "2026-01-02T03:04:05.670Z",
+  "purchaseStateContext": {
+    "purchaseState": "PURCHASED"
+  },
+  "regionCode": "regionCode-value",
+  "testPurchaseContext": {
+    "fopType": "TEST"
+  }
+}

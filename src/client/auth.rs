@@ -1,0 +1,441 @@
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use crate::BoxError;
+
+/// The OAuth 2.0 scope the Google Play Developer API asks for.
+pub const SCOPE: &str = "https://www.googleapis.com/auth/androidpublisher";
+
+/// The future returned by [`TokenSource::access_token`].
+pub type TokenFuture<'a> = Pin<Box<dyn Future<Output = Result<String, BoxError>> + Send + 'a>>;
+
+/// Supplies the OAuth 2.0 access tokens the client sends with each request.
+///
+/// With the `gcp-auth` feature the client builder can make one from a service
+/// account key or from Application Default Credentials. Implement the trait
+/// to get tokens some other way.
+///
+/// The client asks for a token before every request, so an implementation
+/// should cache the token until it is about to expire. The time limit of the
+/// client does not cover this call: an implementation bounds its own waiting.
+pub trait TokenSource: Send + Sync {
+    /// Returns an access token that carries the [`SCOPE`] scope.
+    fn access_token(&self) -> TokenFuture<'_>;
+}
+
+/// A [`TokenSource`] that always returns the same access token.
+///
+/// Useful for a token obtained elsewhere and for tests. An access token from
+/// Google expires, typically after an hour.
+#[derive(Clone)]
+pub struct StaticToken(String);
+
+impl StaticToken {
+    /// Wraps an access token.
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+}
+
+impl fmt::Debug for StaticToken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("StaticToken(..)")
+    }
+}
+
+impl TokenSource for StaticToken {
+    fn access_token(&self) -> TokenFuture<'_> {
+        Box::pin(std::future::ready(Ok(self.0.clone())))
+    }
+}
+
+#[cfg(feature = "gcp-auth")]
+pub(crate) use gcp::GcpAuthSource;
+
+#[cfg(feature = "gcp-auth")]
+mod gcp {
+    use std::error::Error as StdError;
+    use std::fmt;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use serde::Deserialize;
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+    use super::{SCOPE, TokenFuture, TokenSource};
+    use crate::BoxError;
+
+    /// The variable Application Default Credentials take a key file from.
+    const KEY_FILE_VARIABLE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
+
+    /// How `gcp_auth` labels a request of its own that failed. The error
+    /// under that label comes from the HTTP stack and holds nothing of a key.
+    const HTTP_REQUEST_FAILED: &str = "HTTP request failed";
+
+    /// Tokens from the `gcp_auth` crate, which caches them until they expire.
+    pub(crate) struct GcpAuthSource(Arc<dyn gcp_auth::TokenProvider>);
+
+    impl GcpAuthSource {
+        /// A service account, from the text of its JSON key.
+        pub(crate) fn from_key(key: &str) -> Result<Self, BoxError> {
+            check_key(key)?;
+            let account = gcp_auth::CustomServiceAccount::from_json(key).map_err(sanitized)?;
+            Ok(Self(Arc::new(account)))
+        }
+
+        /// A service account, from its JSON key file.
+        pub(crate) fn from_key_file(path: &Path) -> Result<Self, BoxError> {
+            let key = std::fs::read_to_string(path)
+                .map_err(|error| format!("failed to read the service account key file: {error}"))?;
+            Self::from_key(&key)
+        }
+
+        /// Application Default Credentials.
+        pub(crate) async fn from_environment() -> Result<Self, BoxError> {
+            // `gcp_auth` would read the file the variable names by itself. It
+            // is read here instead, once, so that the key that was checked
+            // is the key that is used.
+            if let Some(path) = std::env::var_os(KEY_FILE_VARIABLE) {
+                return Self::from_key_file(Path::new(&path));
+            }
+            let provider = gcp_auth::provider().await.map_err(sanitized)?;
+            Ok(Self(provider))
+        }
+    }
+
+    impl TokenSource for GcpAuthSource {
+        fn access_token(&self) -> TokenFuture<'_> {
+            Box::pin(async move {
+                let token = self.0.token(&[SCOPE]).await.map_err(sanitized)?;
+                Ok(token.as_str().to_owned())
+            })
+        }
+    }
+
+    /// Checks a service account key for the mistakes `gcp_auth` handles badly.
+    ///
+    /// Its error for a key that is not a JSON object quotes the key, and it
+    /// panics on the first token request if `token_uri` is not a URI. A key
+    /// with any other flaw goes on to `gcp_auth`, which says what is wrong.
+    fn check_key(key: &str) -> Result<(), BoxError> {
+        let Ok(outline) = serde_json::from_str::<KeyOutline>(key) else {
+            return Ok(());
+        };
+        let complaint = match outline {
+            KeyOutline::Text => {
+                "the service account key is a JSON string instead of a JSON object: \
+                 it may have been encoded twice"
+            }
+            KeyOutline::NotAnObject => "the service account key is not a JSON object",
+            KeyOutline::Object {
+                token_uri: Some(token_uri),
+            } if !is_http_url(&token_uri) => {
+                "the token_uri of the service account key is not an http or https URL"
+            }
+            KeyOutline::Object { .. } => return Ok(()),
+        };
+        Err(complaint.into())
+    }
+
+    /// Whether `gcp_auth` can send a request to `text`. This is the parser it
+    /// gives the value to.
+    fn is_http_url(text: &str) -> bool {
+        text.parse::<http::Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("http" | "https")) && uri.host().is_some()
+        })
+    }
+
+    /// What [`check_key`] looks at in a service account key.
+    ///
+    /// The members other than `token_uri` are skipped the way `gcp_auth`
+    /// skips the ones it does not use, so a key it accepts is not refused
+    /// here for what one of them holds.
+    enum KeyOutline {
+        /// A JSON string, as a key that was encoded twice is.
+        Text,
+        /// A JSON object, with `token_uri` if that member is a string.
+        Object { token_uri: Option<String> },
+        /// Any other JSON value.
+        NotAnObject,
+    }
+
+    impl<'de> Deserialize<'de> for KeyOutline {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct OutlineVisitor;
+
+            impl<'de> Visitor<'de> for OutlineVisitor {
+                type Value = KeyOutline;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("a JSON value")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<KeyOutline, A::Error> {
+                    let mut token_uri = None;
+                    while let Some(name) = map.next_key::<String>()? {
+                        if name == "token_uri" {
+                            token_uri = match map.next_value()? {
+                                TextOrOther::Text(text) => Some(text),
+                                TextOrOther::Other(_) => None,
+                            };
+                        } else {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                    Ok(KeyOutline::Object { token_uri })
+                }
+
+                fn visit_str<E>(self, _: &str) -> Result<KeyOutline, E> {
+                    Ok(KeyOutline::Text)
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<KeyOutline, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(KeyOutline::NotAnObject)
+                }
+
+                fn visit_bool<E>(self, _: bool) -> Result<KeyOutline, E> {
+                    Ok(KeyOutline::NotAnObject)
+                }
+
+                fn visit_i64<E>(self, _: i64) -> Result<KeyOutline, E> {
+                    Ok(KeyOutline::NotAnObject)
+                }
+
+                fn visit_u64<E>(self, _: u64) -> Result<KeyOutline, E> {
+                    Ok(KeyOutline::NotAnObject)
+                }
+
+                fn visit_f64<E>(self, _: f64) -> Result<KeyOutline, E> {
+                    Ok(KeyOutline::NotAnObject)
+                }
+
+                fn visit_unit<E>(self) -> Result<KeyOutline, E> {
+                    Ok(KeyOutline::NotAnObject)
+                }
+            }
+
+            deserializer.deserialize_any(OutlineVisitor)
+        }
+    }
+
+    /// A string, or any other value, which is skipped.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TextOrOther {
+        Text(String),
+        Other(IgnoredAny),
+    }
+
+    /// Turns an error of `gcp_auth` into one that cannot carry key material.
+    ///
+    /// Some of its errors quote what they failed to parse. A JSON error
+    /// quotes a value of the wrong type, and a PEM error holds the line it
+    /// stopped at, which is the whole private key when the key was written
+    /// on one line. So only the parts known to be harmless are kept.
+    fn sanitized(error: gcp_auth::Error) -> BoxError {
+        describe(&error).into()
+    }
+
+    fn describe(error: &gcp_auth::Error) -> String {
+        use gcp_auth::Error;
+
+        match error {
+            Error::Json(context, source) => {
+                format!("{context}: the JSON {}", json_problem(source))
+            }
+            Error::Io(context, source) => format!("{context}: {source}"),
+            Error::Http(context, source) => format!("{context}: {}", with_causes(source)),
+            Error::Other(context, source) if *context == HTTP_REQUEST_FAILED => {
+                format!("{context}: {}", with_causes(source.as_ref()))
+            }
+            Error::Other(context, _) => (*context).to_owned(),
+            Error::Str(message) => (*message).to_owned(),
+            Error::NoAuthMethod(gcloud_tool, metadata_server, gcloud_configuration) => format!(
+                "no credentials were found (gcloud configuration: {}; metadata server: {}; \
+                 gcloud tool: {})",
+                describe(gcloud_configuration),
+                describe(metadata_server),
+                describe(gcloud_tool),
+            ),
+            // A kind of error this crate does not know yet is not quoted either.
+            #[allow(unreachable_patterns)]
+            _ => "the credentials could not be used".to_owned(),
+        }
+    }
+
+    /// Says what is wrong with a JSON document without quoting from it.
+    fn json_problem(error: &serde_json::Error) -> String {
+        use serde_json::error::Category;
+
+        // The name of a missing member comes from the type being read, not
+        // from the document, and it is the detail that helps most.
+        let text = error.to_string();
+        let missing = text
+            .strip_prefix("missing field `")
+            .and_then(|rest| rest.split('`').next())
+            .filter(|name| {
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '_')
+            });
+        if let Some(name) = missing {
+            return format!("has no `{name}` member");
+        }
+
+        let problem = match error.classify() {
+            Category::Io => "could not be read",
+            Category::Syntax => "is not valid JSON",
+            Category::Eof => "is cut short",
+            Category::Data => "does not have the expected members",
+        };
+        format!(
+            "{problem} (line {}, column {})",
+            error.line(),
+            error.column()
+        )
+    }
+
+    /// The message of an error followed by those of its causes.
+    fn with_causes(error: &(dyn StdError + 'static)) -> String {
+        let mut text = error.to_string();
+        let mut cause = error.source();
+        while let Some(inner) = cause {
+            text.push_str(": ");
+            text.push_str(&inner.to_string());
+            cause = inner.source();
+        }
+        text
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{GcpAuthSource, check_key, describe, json_problem};
+
+        const SECRET: &str = "SECRET_KEY_MATERIAL";
+        const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+
+        fn key_with(token_uri: &str) -> String {
+            serde_json::json!({
+                "type": "service_account",
+                "private_key": SECRET,
+                "client_email": "someone@example.iam.gserviceaccount.com",
+                "token_uri": token_uri,
+            })
+            .to_string()
+        }
+
+        /// Everything the error for a key that cannot be registered says.
+        fn refusal(key: &str) -> String {
+            let error = GcpAuthSource::from_key(key)
+                .err()
+                .expect("the key should be refused");
+            format!("{error}\n{error:?}")
+        }
+
+        #[test]
+        fn accepts_the_token_uri_google_issues() {
+            for token_uri in [
+                TOKEN_URI,
+                "https://accounts.google.com/o/oauth2/token",
+                "http://127.0.0.1:8080/token",
+            ] {
+                assert!(check_key(&key_with(token_uri)).is_ok(), "{token_uri}");
+            }
+        }
+
+        #[test]
+        fn leaves_a_key_without_token_uri_to_gcp_auth() {
+            assert!(check_key(r#"{ "type": "authorized_user" }"#).is_ok());
+            assert!(check_key(r#"{ "token_uri": 7 }"#).is_ok());
+        }
+
+        #[test]
+        fn refuses_a_token_uri_that_is_not_an_http_url() {
+            for token_uri in [
+                "",
+                "not a uri",
+                "https://oauth2.googleapis.com/to ken",
+                "oauth2.googleapis.com/token",
+                "ftp://oauth2.googleapis.com/token",
+                "/token",
+            ] {
+                let error = check_key(&key_with(token_uri)).expect_err(token_uri);
+                assert!(error.to_string().contains("token_uri"), "{error}");
+                assert!(!error.to_string().contains(SECRET), "{error}");
+            }
+        }
+
+        #[test]
+        fn skips_the_members_gcp_auth_does_not_use() {
+            // `gcp_auth` reads past these numbers, which no JSON number type
+            // of `serde_json` can hold.
+            let key = format!(
+                r#"{{ "metadata": 1e400, "more": {{ "numbers": [1e999, -1e999] }}, "token_uri": "{TOKEN_URI}" }}"#
+            );
+
+            assert!(check_key(&key).is_ok());
+        }
+
+        #[test]
+        fn refuses_a_key_that_is_not_an_object_without_quoting_it() {
+            let twice = serde_json::to_string(&key_with(TOKEN_URI)).expect("a string serializes");
+            assert!(refusal(&twice).contains("encoded twice"));
+
+            for key in [
+                twice.as_str(),
+                "[\"SECRET_KEY_MATERIAL\"]",
+                "{ \"private_key\": \"SECRET_KEY_MATERIAL",
+                "SECRET_KEY_MATERIAL",
+                "7",
+            ] {
+                let text = refusal(key);
+                assert!(!text.contains(SECRET), "{text}");
+            }
+        }
+
+        #[test]
+        fn json_problem_names_a_missing_member_and_nothing_from_the_document() {
+            #[derive(Debug, serde::Deserialize)]
+            struct Key {
+                #[allow(dead_code)]
+                private_key: String,
+                #[allow(dead_code)]
+                retries: u32,
+            }
+
+            let missing = serde_json::from_str::<Key>(r#"{ "retries": 1 }"#).unwrap_err();
+            assert_eq!(json_problem(&missing), "has no `private_key` member");
+
+            let wrong_type = serde_json::from_str::<Key>(
+                r#"{ "private_key": "x", "retries": "SECRET_KEY_MATERIAL" }"#,
+            )
+            .unwrap_err();
+            assert!(wrong_type.to_string().contains(SECRET));
+            let problem = json_problem(&wrong_type);
+            assert!(!problem.contains(SECRET), "{problem}");
+            assert!(
+                problem.starts_with("does not have the expected members"),
+                "{problem}"
+            );
+        }
+
+        #[test]
+        fn describe_keeps_only_the_label_of_an_error_that_may_quote_the_key() {
+            let quoting: Box<dyn std::error::Error + Send + Sync> = SECRET.into();
+            let error = gcp_auth::Error::Other("failed to parse PKCS#8 RSA key pair", quoting);
+
+            assert_eq!(describe(&error), "failed to parse PKCS#8 RSA key pair");
+        }
+
+        #[test]
+        fn describe_keeps_the_causes_of_a_failed_request() {
+            let cause: Box<dyn std::error::Error + Send + Sync> = "connection refused".into();
+            let error = gcp_auth::Error::Other("HTTP request failed", cause);
+
+            assert_eq!(describe(&error), "HTTP request failed: connection refused");
+        }
+    }
+}
