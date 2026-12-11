@@ -1,0 +1,757 @@
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::{AcknowledgementState, Money};
+use crate::serde_util::{is_default, string_enum};
+
+/// The state of a subscription purchase, as returned by
+/// `purchases.subscriptionsv2.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct SubscriptionPurchaseV2 {
+    /// Resource kind, `androidpublisher#subscriptionPurchaseV2`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// ISO 3166-1 alpha-2 billing region of the user when the subscription
+    /// was granted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_code: Option<String>,
+    /// The items of the purchase. All of them are auto-renewing or all of
+    /// them are prepaid.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub line_items: Vec<SubscriptionPurchaseLineItem>,
+    /// When the subscription was granted. Absent while the first payment is
+    /// pending.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<DateTime<Utc>>,
+    /// The current state of the subscription.
+    #[serde(skip_serializing_if = "is_default")]
+    pub subscription_state: SubscriptionState,
+    /// Token of the purchase this one replaces: a re-signup before expiry, an
+    /// upgrade or downgrade, or a switch between prepaid and auto-renewing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_purchase_token: Option<String>,
+    /// Details of a pause. Present only in the paused state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_state_context: Option<PausedStateContext>,
+    /// Details of a cancellation. Present only in the cancelled and expired
+    /// states.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canceled_state_context: Option<CanceledStateContext>,
+    /// Details of the grace period. Present only in the grace period state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_grace_period_state_context: Option<InGracePeriodStateContext>,
+    /// Details of the account hold. Present only in the on-hold state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_hold_state_context: Option<OnHoldStateContext>,
+    /// Present only for a test purchase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_purchase: Option<TestPurchase>,
+    /// Whether the purchase has been acknowledged.
+    #[serde(skip_serializing_if = "is_default")]
+    pub acknowledgement_state: AcknowledgementState,
+    /// The identifiers the app attached to the purchase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_account_identifiers: Option<ExternalAccountIdentifiers>,
+    /// The user's profile, for a purchase made with Subscribe with Google.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscribe_with_google_info: Option<SubscribeWithGoogleInfo>,
+    /// Entity tag of the current state. The endpoints that change a
+    /// subscription take it to guard against concurrent changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    /// Details of a purchase made outside the app. Present only for an
+    /// unacknowledged resubscription made in the Play subscriptions center
+    /// after the previous subscription expired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_of_app_purchase_context: Option<OutOfAppPurchaseContext>,
+}
+
+impl SubscriptionPurchaseV2 {
+    /// The latest expiry time among the items of the purchase.
+    pub fn expiry_time(&self) -> Option<DateTime<Utc>> {
+        self.line_items
+            .iter()
+            .filter_map(|item| item.expiry_time)
+            .max()
+    }
+
+    /// Whether the purchase entitles the user to the subscription at `now`.
+    ///
+    /// This follows Google's subscription lifecycle guidance. Access is given
+    /// while the subscription is active or in its grace period. A cancelled
+    /// subscription keeps access until its expiry time. Every other state,
+    /// including pending payment, account hold and pause, gives none.
+    ///
+    /// The answer is for the purchase as a whole. A purchase with add-ons has
+    /// several line items, and an active purchase can list an item that has
+    /// expired or that the user does not own yet, such as the target of a
+    /// deferred replacement. To decide access product by product, look at
+    /// the [`expiry_time`](SubscriptionPurchaseLineItem::expiry_time) and the
+    /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
+    /// of each line item as well.
+    pub fn grants_access_at(&self, now: DateTime<Utc>) -> bool {
+        match self.subscription_state {
+            SubscriptionState::Active | SubscriptionState::InGracePeriod => true,
+            SubscriptionState::Canceled => self.expiry_time().is_some_and(|expiry| expiry > now),
+            _ => false,
+        }
+    }
+
+    /// Whether the purchase entitles the user to the subscription right now.
+    ///
+    /// See [`grants_access_at`](Self::grants_access_at). The purchase is a
+    /// snapshot, so fetch it again rather than keeping it around.
+    pub fn grants_access(&self) -> bool {
+        self.grants_access_at(SystemTime::now().into())
+    }
+
+    /// Whether the purchase should be acknowledged.
+    ///
+    /// True while the purchase is unacknowledged and paid for, that is active,
+    /// in its grace period or cancelled.
+    ///
+    /// Acknowledge only once the purchase is recorded for the user it belongs
+    /// to. An acknowledgement tells Google Play that the user got what they
+    /// paid for, and it removes
+    /// [`out_of_app_purchase_context`](Self::out_of_app_purchase_context),
+    /// which is what links a resubscription made in the Play Store to the
+    /// user's expired purchase.
+    ///
+    /// Google Play refunds and revokes a new purchase that stays
+    /// unacknowledged for three days. A prepaid plan shorter than a week has
+    /// half its duration instead. Each top-up of a prepaid plan is a new
+    /// purchase with a purchase token of its own, and needs acknowledging
+    /// like the first.
+    pub fn needs_acknowledgement(&self) -> bool {
+        self.acknowledgement_state == AcknowledgementState::Pending
+            && matches!(
+                self.subscription_state,
+                SubscriptionState::Active
+                    | SubscriptionState::InGracePeriod
+                    | SubscriptionState::Canceled
+            )
+    }
+}
+
+string_enum! {
+    /// The state of a subscription.
+    pub enum SubscriptionState {
+        /// Not specified.
+        Unspecified => "SUBSCRIPTION_STATE_UNSPECIFIED",
+        /// Created, with the first payment still pending.
+        Pending => "SUBSCRIPTION_STATE_PENDING",
+        /// Active.
+        Active => "SUBSCRIPTION_STATE_ACTIVE",
+        /// Paused. Auto-renewing plans only.
+        Paused => "SUBSCRIPTION_STATE_PAUSED",
+        /// A renewal payment failed and the grace period is running.
+        /// Auto-renewing plans only.
+        InGracePeriod => "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+        /// On account hold after a failed renewal. Auto-renewing plans only.
+        OnHold => "SUBSCRIPTION_STATE_ON_HOLD",
+        /// Cancelled but not expired yet. Auto-renewing plans only.
+        Canceled => "SUBSCRIPTION_STATE_CANCELED",
+        /// Expired.
+        Expired => "SUBSCRIPTION_STATE_EXPIRED",
+        /// The pending transaction was cancelled. If it was for an existing
+        /// subscription, the linked purchase token leads to that subscription.
+        PendingPurchaseCanceled => "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED",
+    }
+}
+
+/// One item of a subscription purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct SubscriptionPurchaseLineItem {
+    /// Product ID of the subscription, for example `monthly001`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    /// When the item expired, or will expire unless it is extended, for
+    /// example by a renewal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expiry_time: Option<DateTime<Utc>>,
+    /// Present if the item renews automatically.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_renewing_plan: Option<AutoRenewingPlan>,
+    /// Present if the item is prepaid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepaid_plan: Option<PrepaidPlan>,
+    /// The base plan and offer the item was bought with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_details: Option<OfferDetails>,
+    /// The pricing phase the item is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_phase: Option<OfferPhase>,
+    /// ID of the latest successful order for the item. Absent while the user
+    /// does not own the item yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_successful_order_id: Option<String>,
+    /// The promotion applied at signup, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signup_promotion: Option<SignupPromotion>,
+    /// The item this one replaced. Available for 60 days after the purchase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_replacement: Option<ItemReplacement>,
+    /// Present if another product is set to replace the item later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred_item_replacement: Option<DeferredItemReplacement>,
+    /// Present if the item is set to be removed later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred_item_removal: Option<DeferredItemRemoval>,
+    /// Developer-targeted offers registered for the item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub developer_targeted_offers: Vec<DeveloperTargetedOffer>,
+}
+
+/// An item that renews automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct AutoRenewingPlan {
+    /// Whether the item is set to renew, that is, the user has not cancelled.
+    #[serde(skip_serializing_if = "is_default")]
+    pub auto_renew_enabled: bool,
+    /// The current recurring price, before discounts and taxes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recurring_price: Option<Money>,
+    /// The latest price change of the item since signup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_change_details: Option<SubscriptionItemPriceChangeDetails>,
+    /// The latest price step-up that needs the user's consent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_step_up_consent_details: Option<PriceStepUpConsentDetails>,
+    /// The commitment of an installment plan and its state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installment_details: Option<InstallmentPlan>,
+    /// The latest plan transition attached to the item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_transition_details: Option<PlanTransitionDetails>,
+}
+
+/// A prepaid item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct PrepaidPlan {
+    /// When top-up purchases become possible. Absent once the plan expired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_extend_after_time: Option<DateTime<Utc>>,
+}
+
+/// The base plan and offer of a line item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct OfferDetails {
+    /// ID of the base plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_plan_id: Option<String>,
+    /// ID of the offer. Present only for discounted offers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_id: Option<String>,
+    /// The latest tags of the offer, including those inherited from the base
+    /// plan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offer_tags: Vec<String>,
+}
+
+/// The pricing phase of a line item. One member is set.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct OfferPhase {
+    /// Set during a free trial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_trial: Option<FreeTrialOfferPhase>,
+    /// Set during an introductory price phase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub introductory_price: Option<IntroductoryPriceOfferPhase>,
+    /// Set during the base price phase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_price: Option<BasePriceOfferPhase>,
+    /// Set during a proration period.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proration_period: Option<ProrationPeriodOfferPhase>,
+}
+
+/// Marks a free trial phase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FreeTrialOfferPhase {}
+
+/// Marks an introductory price phase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IntroductoryPriceOfferPhase {}
+
+/// Marks the base price phase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BasePriceOfferPhase {}
+
+/// A proration period phase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ProrationPeriodOfferPhase {
+    /// The phase the item was in before the proration period. Set only when
+    /// the proration period replaced an existing phase.
+    #[serde(skip_serializing_if = "is_default")]
+    pub original_offer_phase_type: OriginalOfferPhaseType,
+}
+
+string_enum! {
+    /// The pricing phase that preceded a proration period.
+    pub enum OriginalOfferPhaseType {
+        /// Not specified.
+        Unspecified => "ORIGINAL_OFFER_PHASE_TYPE_UNSPECIFIED",
+        /// The base price phase.
+        Base => "BASE",
+        /// An introductory price phase.
+        Introductory => "INTRODUCTORY",
+        /// A free trial.
+        FreeTrial => "FREE_TRIAL",
+    }
+}
+
+/// The promotion applied to an item at signup. One member is set.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct SignupPromotion {
+    /// Set if a one-time code was applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_time_code: Option<OneTimeCode>,
+    /// Set if a vanity code was applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vanity_code: Option<VanityCode>,
+}
+
+/// Marks a single-use promotion code.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OneTimeCode {}
+
+/// A predefined promotion code that can be used many times.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct VanityCode {
+    /// The promotion code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promotion_code: Option<String>,
+}
+
+/// The item a line item replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ItemReplacement {
+    /// Product ID of the replaced item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    /// Base plan ID of the replaced item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_plan_id: Option<String>,
+    /// Offer ID of the replaced item, if it had one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_id: Option<String>,
+    /// How the replacement was applied.
+    #[serde(skip_serializing_if = "is_default")]
+    pub replacement_mode: ReplacementMode,
+}
+
+string_enum! {
+    /// How one subscription item replaces another.
+    pub enum ReplacementMode {
+        /// Not specified.
+        Unspecified => "REPLACEMENT_MODE_UNSPECIFIED",
+        /// The new plan is prorated and credited from the old plan.
+        WithTimeProration => "WITH_TIME_PRORATION",
+        /// The user is charged a prorated price for the new plan.
+        ChargeProratedPrice => "CHARGE_PRORATED_PRICE",
+        /// The new plan replaces the old one without prorating the time.
+        WithoutProration => "WITHOUT_PRORATION",
+        /// The user is charged the full price of the new plan.
+        ChargeFullPrice => "CHARGE_FULL_PRICE",
+        /// The old plan is cancelled and the new plan starts when it expires.
+        Deferred => "DEFERRED",
+        /// The plan stays unchanged.
+        KeepExisting => "KEEP_EXISTING",
+    }
+}
+
+/// The product set to replace a line item later.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct DeferredItemReplacement {
+    /// Product ID that will replace the current one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+}
+
+/// Marks a line item that is set to be removed later.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeferredItemRemoval {}
+
+/// A developer-targeted offer registered for a line item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct DeveloperTargetedOffer {
+    /// ID of the targeted offer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_id: Option<String>,
+    /// When the targeting was activated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activate_time: Option<DateTime<Utc>>,
+}
+
+/// A price change of a subscription item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct SubscriptionItemPriceChangeDetails {
+    /// The new recurring price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_price: Option<Money>,
+    /// How the price changes.
+    #[serde(skip_serializing_if = "is_default")]
+    pub price_change_mode: PriceChangeMode,
+    /// Where the price change stands.
+    #[serde(skip_serializing_if = "is_default")]
+    pub price_change_state: PriceChangeState,
+    /// The renewal at which the new price starts to apply. It can move later,
+    /// for example because of a pause. Present until the change takes effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_new_price_charge_time: Option<DateTime<Utc>>,
+}
+
+string_enum! {
+    /// How the price of a subscription item changes.
+    pub enum PriceChangeMode {
+        /// Not specified.
+        Unspecified => "PRICE_CHANGE_MODE_UNSPECIFIED",
+        /// The price goes down.
+        PriceDecrease => "PRICE_DECREASE",
+        /// The price goes up and the user has to accept it.
+        PriceIncrease => "PRICE_INCREASE",
+        /// The price goes up unless the user opts out.
+        OptOutPriceIncrease => "OPT_OUT_PRICE_INCREASE",
+    }
+}
+
+string_enum! {
+    /// Where a price change stands.
+    pub enum PriceChangeState {
+        /// Not specified.
+        Unspecified => "PRICE_CHANGE_STATE_UNSPECIFIED",
+        /// Waiting for the user to agree.
+        Outstanding => "OUTSTANDING",
+        /// Confirmed, and not applied yet.
+        Confirmed => "CONFIRMED",
+        /// Applied: the user is charged the new price.
+        Applied => "APPLIED",
+        /// Cancelled.
+        Canceled => "CANCELED",
+    }
+}
+
+/// A price step-up that needs the user's consent.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct PriceStepUpConsentDetails {
+    /// Where the consent stands.
+    #[serde(skip_serializing_if = "is_default")]
+    pub state: PriceStepUpConsentState,
+    /// The price that needs consent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_price: Option<Money>,
+    /// When the consent is due. Without it by then, the subscription is
+    /// cancelled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent_deadline_time: Option<DateTime<Utc>>,
+}
+
+string_enum! {
+    /// Where the consent to a price step-up stands.
+    pub enum PriceStepUpConsentState {
+        /// Not specified.
+        Unspecified => "CONSENT_STATE_UNSPECIFIED",
+        /// The user has not consented yet.
+        Pending => "PENDING",
+        /// The user consented and the new price has not taken effect yet.
+        Confirmed => "CONFIRMED",
+        /// The user consented and the new price has taken effect.
+        Completed => "COMPLETED",
+    }
+}
+
+/// The commitment of an installment plan.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct InstallmentPlan {
+    /// Number of payments the user first committed to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_committed_payments_count: Option<i32>,
+    /// Number of payments the user commits to after each commitment period.
+    /// Absent if the plan turns into a normal auto-renewing subscription
+    /// after the first commitment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subsequent_committed_payments_count: Option<i32>,
+    /// Number of committed payments still to be made in this renewal cycle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_committed_payments_count: Option<i32>,
+    /// Present if the plan is set to cancel once the committed payments are
+    /// made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_cancellation: Option<PendingCancellation>,
+}
+
+/// Marks an installment plan that is set to cancel.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PendingCancellation {}
+
+/// A transition of an item to another plan.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct PlanTransitionDetails {
+    /// Product ID the item moves to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    /// Base plan ID the item moves to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_plan_id: Option<String>,
+    /// Offer ID the item moves to, if the target is a discounted offer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer_id: Option<String>,
+    /// The schedule of the transition. Present once it has been scheduled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transition_info: Option<TransitionInfo>,
+}
+
+/// The schedule of a plan transition.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct TransitionInfo {
+    /// Where the transition stands.
+    #[serde(skip_serializing_if = "is_default")]
+    pub transition_state: TransitionState,
+    /// The default price of the base plan the item moves to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<Money>,
+    /// When the transition is expected. It can move later, for example
+    /// because of a pause or an account hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_transition_time: Option<DateTime<Utc>>,
+}
+
+string_enum! {
+    /// Where a plan transition stands.
+    pub enum TransitionState {
+        /// Not specified.
+        Unspecified => "TRANSITION_STATE_UNSPECIFIED",
+        /// Scheduled for the future.
+        Scheduled => "SCHEDULED",
+        /// Started: the user has been notified.
+        InProgress => "IN_PROGRESS",
+        /// Completed.
+        Completed => "COMPLETED",
+        /// Cancelled.
+        Canceled => "CANCELED",
+    }
+}
+
+/// Details of a paused subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct PausedStateContext {
+    /// When the subscription resumes automatically.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_resume_time: Option<DateTime<Utc>>,
+}
+
+/// Details of a cancelled or expired subscription. One member is set.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct CanceledStateContext {
+    /// Set if the user cancelled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_initiated_cancellation: Option<UserInitiatedCancellation>,
+    /// Set if Google Play cancelled, for example after a billing problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_initiated_cancellation: Option<SystemInitiatedCancellation>,
+    /// Set if the developer cancelled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_initiated_cancellation: Option<DeveloperInitiatedCancellation>,
+    /// Set if a new subscription replaced this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement_cancellation: Option<ReplacementCancellation>,
+}
+
+/// A cancellation by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct UserInitiatedCancellation {
+    /// When the user cancelled. Access can continue after this time: the
+    /// expiry time of the line items decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_time: Option<DateTime<Utc>>,
+    /// What the user answered in the cancellation survey.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_survey_result: Option<CancelSurveyResult>,
+}
+
+/// The user's answer to the cancellation survey.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct CancelSurveyResult {
+    /// The reason the user picked.
+    #[serde(skip_serializing_if = "is_default")]
+    pub reason: CancelSurveyReason,
+    /// The user's own words. Set only for the reason
+    /// [`Others`](CancelSurveyReason::Others).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_user_input: Option<String>,
+}
+
+string_enum! {
+    /// A reason offered by the cancellation survey.
+    pub enum CancelSurveyReason {
+        /// Not specified.
+        Unspecified => "CANCEL_SURVEY_REASON_UNSPECIFIED",
+        /// The subscription was not used enough.
+        NotEnoughUsage => "CANCEL_SURVEY_REASON_NOT_ENOUGH_USAGE",
+        /// Technical problems with the app.
+        TechnicalIssues => "CANCEL_SURVEY_REASON_TECHNICAL_ISSUES",
+        /// The cost.
+        CostRelated => "CANCEL_SURVEY_REASON_COST_RELATED",
+        /// The user found a better app.
+        FoundBetterApp => "CANCEL_SURVEY_REASON_FOUND_BETTER_APP",
+        /// Another reason.
+        Others => "CANCEL_SURVEY_REASON_OTHERS",
+    }
+}
+
+/// Marks a cancellation by Google Play.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SystemInitiatedCancellation {}
+
+/// Marks a cancellation by the developer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeveloperInitiatedCancellation {}
+
+/// Marks a cancellation caused by a replacing subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReplacementCancellation {}
+
+/// Details of a subscription in its grace period.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct InGracePeriodStateContext {
+    /// Set if the renewal payment was declined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal_declined: Option<RenewalDeclinedContext>,
+}
+
+/// Details of a subscription on account hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct OnHoldStateContext {
+    /// Set if the renewal payment was declined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal_declined: Option<RenewalDeclinedContext>,
+}
+
+/// A declined renewal payment.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct RenewalDeclinedContext {
+    /// ID of the pending or failed order behind the state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_order_id: Option<String>,
+}
+
+/// Marks a test purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TestPurchase {}
+
+/// The identifiers the app attached to a purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ExternalAccountIdentifiers {
+    /// The account in the third-party service. Present only if account
+    /// linking was part of the purchase flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_account_id: Option<String>,
+    /// The obfuscated ID of the user's account in the app, if the app set one
+    /// or account linking was part of the purchase flow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_external_account_id: Option<String>,
+    /// The obfuscated ID of the user's profile in the app, if the app set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_external_profile_id: Option<String>,
+}
+
+/// The user's profile for a purchase made with Subscribe with Google.
+///
+/// The values are those at the time of the purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct SubscribeWithGoogleInfo {
+    /// Google profile ID of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// Profile name of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+    /// Email address of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email_address: Option<String>,
+    /// Given name of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
+    /// Family name of the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family_name: Option<String>,
+}
+
+/// Details of a subscription bought outside the app.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct OutOfAppPurchaseContext {
+    /// Token of the last expired subscription for the same product. Use it
+    /// only to find the user in your own records: Google stops answering for
+    /// it 60 days after expiry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expired_purchase_token: Option<String>,
+    /// The identifiers attached to that expired subscription.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expired_external_account_identifiers: Option<ExternalAccountIdentifiers>,
+}

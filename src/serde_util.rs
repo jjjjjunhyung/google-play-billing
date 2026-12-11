@@ -181,3 +181,138 @@ macro_rules! int_enum {
 }
 
 pub(crate) use int_enum;
+
+/// A 64-bit integer Google writes as a decimal string.
+pub(crate) mod int64_string {
+    use serde::de::Deserializer;
+    use serde::ser::Serializer;
+
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<i64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        super::lenient_i64(deserializer)
+    }
+
+    pub(crate) fn serialize<S>(value: &i64, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.collect_str(value)
+    }
+}
+
+/// Whether a value is the one Google leaves out of its JSON.
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Defines an enum for a field Google encodes as a string constant.
+///
+/// The first variant is the one Google uses for "unspecified" and is the value
+/// of a field that is absent. Values this crate does not know are kept in an
+/// `Unknown` variant, as in [`int_enum`].
+macro_rules! string_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $(#[$first_meta:meta])*
+            $first:ident => $first_wire_name:literal,
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident => $wire_name:literal,
+            )*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        $vis enum $name {
+            $(#[$first_meta])*
+            $first,
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )*
+            /// A value this version of the crate does not know.
+            ///
+            /// Match on it only to log or skip: a later release may give the
+            /// same value a named variant.
+            Unknown($crate::UnknownValue<$name>),
+        }
+
+        impl $name {
+            /// The constant Google Play sends for this value.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    Self::$first => $first_wire_name,
+                    $( Self::$variant => $wire_name, )*
+                    Self::Unknown(value) => value.as_str(),
+                }
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                match value {
+                    $first_wire_name => Self::$first,
+                    $( $wire_name => Self::$variant, )*
+                    other => Self::Unknown($crate::UnknownValue::new(other)),
+                }
+            }
+        }
+
+        /// The value of a field that is absent.
+        impl Default for $name {
+            fn default() -> Self {
+                Self::$first
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                formatter.write_str(self.as_str())
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: ::serde::Serializer,
+            {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: ::serde::Deserializer<'de>,
+            {
+                struct ConstantVisitor;
+
+                impl ::serde::de::Visitor<'_> for ConstantVisitor {
+                    type Value = $name;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut ::std::fmt::Formatter<'_>,
+                    ) -> ::std::fmt::Result {
+                        formatter.write_str("a string")
+                    }
+
+                    fn visit_str<E>(self, value: &str) -> Result<$name, E>
+                    where
+                        E: ::serde::de::Error,
+                    {
+                        Ok($name::from(value))
+                    }
+                }
+
+                deserializer.deserialize_str(ConstantVisitor)
+            }
+        }
+    };
+}
+
+pub(crate) use string_enum;

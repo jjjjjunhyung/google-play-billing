@@ -87,3 +87,66 @@ impl<T> fmt::Display for UnknownCode<T> {
         self.code.fmt(formatter)
     }
 }
+
+/// A string value the enum `T` has no name for in this version of the crate.
+///
+/// It is the payload of the `Unknown` variant of the enums that mirror
+/// Google's string constants. A value comes only from parsing or from
+/// `T::from(&str)`, and neither produces one for a value `T` knows. As with
+/// [`UnknownCode`], the type parameter ties it to one enum.
+pub struct UnknownValue<T> {
+    value: Box<str>,
+    owner: PhantomData<fn() -> T>,
+}
+
+impl<T> UnknownValue<T> {
+    pub(crate) fn new(value: &str) -> Self {
+        Self {
+            value: value.into(),
+            owner: PhantomData,
+        }
+    }
+
+    /// The value as Google Play sent it.
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+}
+
+impl<T> Clone for UnknownValue<T> {
+    fn clone(&self) -> Self {
+        Self {
+            value: self.value.clone(),
+            owner: PhantomData,
+        }
+    }
+}
+
+impl<T> PartialEq for UnknownValue<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T> Eq for UnknownValue<T> {}
+
+impl<T> Hash for UnknownValue<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value.hash(state);
+    }
+}
+
+impl<T> fmt::Debug for UnknownValue<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("UnknownValue")
+            .field(&self.value)
+            .finish()
+    }
+}
+
+impl<T> fmt::Display for UnknownValue<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.value)
+    }
+}

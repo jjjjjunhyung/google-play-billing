@@ -7,9 +7,48 @@
 //!
 //! - [`rtdn`]: parsing of real-time developer notifications, the Cloud Pub/Sub
 //!   messages Google Play sends when a purchase changes.
+//! - [`purchases`]: the subscription and one-time product purchase resources
+//!   of the Google Play Developer API, with the checks a backend needs: does
+//!   the purchase give access, does it still need to be acknowledged.
+#![cfg_attr(
+    feature = "client",
+    doc = "- [`client`]: an HTTP client that fetches those resources and acknowledges or consumes purchases."
+)]
+#![cfg_attr(
+    not(feature = "client"),
+    doc = "- `client`, behind the feature of the same name: an HTTP client that fetches those resources and acknowledges or consumes purchases."
+)]
 //!
-//! A client for the purchases part of the Google Play Developer API is being
-//! built on top of this and will land before the first release.
+//! A notification says only that a purchase changed, so the three are used
+//! together: parse the notification, fetch the purchase it names, act on its
+//! state.
+//!
+#![cfg_attr(feature = "client", doc = "```no_run")]
+#![cfg_attr(not(feature = "client"), doc = "```ignore")]
+//! use google_play_billing::client::Client;
+//! use google_play_billing::rtdn::{Notification, PushEnvelope};
+//!
+//! # async fn example(client: Client, body: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+//! let notification = PushEnvelope::from_slice(body)?.notification()?;
+//! let app = client.app(&notification.package_name);
+//!
+//! if let Notification::Subscription(change) = &notification.payload {
+//!     let purchase = app.subscriptions().get(&change.purchase_token).await?;
+//!     if purchase.grants_access() {
+//!         // Record the subscription for the user it belongs to.
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Features
+//!
+//! - `client` (on by default): the HTTP client, built on `reqwest`.
+//! - `gcp-auth` (on by default): access tokens from a service account key or
+//!   from Application Default Credentials, through the `gcp_auth` crate.
+//!
+//! Without them the crate only parses, and pulls in no HTTP or TLS stack.
 //!
 //! # Compatibility
 //!
@@ -21,13 +60,18 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "client")]
+pub mod client;
+pub mod purchases;
 pub mod rtdn;
 mod serde_util;
 mod unknown;
 
-pub use unknown::UnknownCode;
+pub use unknown::{UnknownCode, UnknownValue};
 
-// Compiles the code blocks of the README as doctests.
-#[cfg(doctest)]
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+// Compiles the code blocks of the README as doctests. They use the client.
+#[cfg(all(doctest, feature = "gcp-auth"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;

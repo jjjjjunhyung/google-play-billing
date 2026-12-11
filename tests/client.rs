@@ -1,0 +1,919 @@
+//! The client against a local mock of the Google Play Developer API.
+
+#![cfg(feature = "client")]
+
+use std::error::Error as _;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
+
+use google_play_billing::client::{Client, Error, StaticToken, TokenFuture, TokenSource};
+use google_play_billing::purchases::{PurchaseState, SubscriptionState};
+use serde_json::json;
+use wiremock::matchers::{any, body_json, header, method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const PACKAGE: &str = "com.some.thing";
+const PURCHASES: &str = "/androidpublisher/v3/applications/com.some.thing/purchases";
+
+fn client_for(base_url: String) -> Client {
+    Client::builder()
+        .token_source(StaticToken::new("test-token"))
+        .base_url(base_url)
+        .build()
+        .expect("the client should build")
+}
+
+/// Everything an error says: its message, its `Debug` output and the
+/// messages of its causes.
+fn all_text(error: &Error) -> String {
+    let mut text = format!("{error}\n{error:?}");
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        text.push('\n');
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    text
+}
+
+/// A mock server that expects one acknowledgement, a POST at `route` whose
+/// body is an empty JSON object.
+async fn server_expecting_acknowledgement(route: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{PURCHASES}{route}")))
+        .and(header("authorization", "Bearer test-token"))
+        .and(header("content-type", "application/json"))
+        .and(body_json(json!({})))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn server_answering(status: u16, body: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(status).set_body_string(body))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn fetches_subscription_purchase() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "{PURCHASES}/subscriptionsv2/tokens/PURCHASE_TOKEN"
+        )))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "androidpublisher#subscriptionPurchaseV2",
+            "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+            "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+            "lineItems": [{ "productId": "monthly001", "expiryTime": "2026-07-01T00:00:00Z" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let purchase = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap();
+
+    assert_eq!(purchase.subscription_state, SubscriptionState::Active);
+    assert_eq!(
+        purchase.line_items[0].product_id.as_deref(),
+        Some("monthly001")
+    );
+    assert!(purchase.needs_acknowledgement());
+}
+
+#[tokio::test]
+async fn fetches_product_purchase() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "{PURCHASES}/productsv2/tokens/PURCHASE_TOKEN"
+        )))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "androidpublisher#productPurchaseV2",
+            "purchaseStateContext": { "purchaseState": "PURCHASED" },
+            "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let purchase = client
+        .app(PACKAGE)
+        .products()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap();
+
+    assert_eq!(purchase.purchase_state(), PurchaseState::Purchased);
+    assert!(!purchase.needs_acknowledgement());
+}
+
+#[tokio::test]
+async fn acknowledges_subscription() {
+    let server = server_expecting_acknowledgement(
+        "/subscriptions/monthly001/tokens/PURCHASE_TOKEN:acknowledge",
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .acknowledge("monthly001", "PURCHASE_TOKEN")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn acknowledges_product() {
+    let server =
+        server_expecting_acknowledgement("/products/sword_001/tokens/PURCHASE_TOKEN:acknowledge")
+            .await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .products()
+        .acknowledge("sword_001", "PURCHASE_TOKEN")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn consumes_product_without_a_request_body() {
+    // `purchases.products.consume` has no request body in the discovery
+    // document, and a POST over HTTP/1.1 has to state its length.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "{PURCHASES}/products/sword_001/tokens/PURCHASE_TOKEN:consume"
+        )))
+        .and(header("authorization", "Bearer test-token"))
+        .and(header("content-length", "0"))
+        .and(|request: &Request| {
+            request.body.is_empty() && !request.headers.contains_key("content-type")
+        })
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .products()
+        .consume("sword_001", "PURCHASE_TOKEN")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn percent_encodes_what_it_puts_in_the_path() {
+    let server = server_answering(200, "{}").await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("to/ken with%odd?chars#x")
+        .await
+        .unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].url.path(),
+        format!("{PURCHASES}/subscriptionsv2/tokens/to%2Fken%20with%25odd%3Fchars%23x")
+    );
+    assert_eq!(requests[0].url.query(), None);
+}
+
+#[tokio::test]
+async fn keeps_a_base_url_path_prefix() {
+    let server = server_answering(200, "{}").await;
+    let client = client_for(format!("{}/proxy/", server.uri()));
+
+    client.app(PACKAGE).products().get("TOKEN").await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].url.path(),
+        format!("/proxy{PURCHASES}/productsv2/tokens/TOKEN")
+    );
+}
+
+#[tokio::test]
+async fn reports_an_error_in_googles_format() {
+    let body = json!({
+        "error": {
+            "code": 410,
+            "message": "The purchase token is no longer valid.",
+            "errors": [{
+                "message": "The purchase token is no longer valid.",
+                "domain": "androidpublisher",
+                "reason": "purchaseTokenNoLongerValid"
+            }]
+        }
+    });
+    let server = server_answering(410, &body.to_string()).await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(api.status, 410);
+    assert_eq!(api.message, "The purchase token is no longer valid.");
+    assert_eq!(api.reason(), Some("purchaseTokenNoLongerValid"));
+    assert_eq!(api.reasons[0].domain.as_deref(), Some("androidpublisher"));
+    assert!(api.is_gone());
+    assert!(!api.is_not_found());
+    assert!(!api.is_retryable());
+    assert_eq!(
+        error.to_string(),
+        "Google Play Developer API answered 410 (purchaseTokenNoLongerValid): \
+         The purchase token is no longer valid."
+    );
+}
+
+#[tokio::test]
+async fn reports_an_error_that_is_not_in_googles_format() {
+    let server = server_answering(502, "<html>Bad Gateway</html>\n").await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .products()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(api.status, 502);
+    assert_eq!(api.message, "<html>Bad Gateway</html>");
+    assert_eq!(api.status_name, None);
+    assert_eq!(api.reason(), None);
+    assert!(api.is_retryable());
+}
+
+#[tokio::test]
+async fn tells_which_statuses_are_worth_retrying() {
+    for (status, retryable) in [
+        (400, false),
+        (401, false),
+        (403, false),
+        (404, false),
+        (429, true),
+        (500, true),
+        (503, true),
+    ] {
+        let server = server_answering(status, "{}").await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .products()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(api.is_retryable(), retryable, "{status}");
+        assert_eq!(api.is_not_found(), status == 404, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn reports_a_success_body_it_cannot_decode() {
+    let server = server_answering(200, "not json").await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+    assert!(error.as_api_error().is_none());
+}
+
+struct NoCredentials;
+
+impl TokenSource for NoCredentials {
+    fn access_token(&self) -> TokenFuture<'_> {
+        Box::pin(std::future::ready(Err("no credentials".into())))
+    }
+}
+
+#[tokio::test]
+async fn sends_nothing_when_no_token_is_available() {
+    let server = server_answering(200, "{}").await;
+    let client = Client::builder()
+        .token_source(NoCredentials)
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Auth(_)), "{error:?}");
+    assert_eq!(error.source().unwrap().to_string(), "no credentials");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn sends_nothing_for_an_empty_argument() {
+    let server = server_answering(200, "{}").await;
+    let client = client_for(server.uri());
+    let app = client.app(PACKAGE);
+
+    let errors = [
+        app.subscriptions().get("").await.unwrap_err(),
+        app.subscriptions()
+            .acknowledge("", "TOKEN")
+            .await
+            .unwrap_err(),
+        app.subscriptions()
+            .acknowledge("monthly001", "")
+            .await
+            .unwrap_err(),
+        app.products().get("").await.unwrap_err(),
+        app.products().acknowledge("", "TOKEN").await.unwrap_err(),
+        app.products().consume("sword_001", "").await.unwrap_err(),
+        client.app("").products().get("TOKEN").await.unwrap_err(),
+    ];
+
+    for error in errors {
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn transport_error_does_not_reveal_the_purchase_token() {
+    // Nothing listens on the port once the listener is dropped.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let client = client_for(format!("http://127.0.0.1:{port}"));
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("SECRET_PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    let text = all_text(&error);
+    assert!(!text.contains("SECRET_PURCHASE_TOKEN"), "{text}");
+}
+
+#[tokio::test]
+async fn error_does_not_reveal_a_purchase_token_the_server_echoes() {
+    let token = "S3CR3T/T0K3N VALUE";
+    let in_the_path = "S3CR3T%2FT0K3N%20VALUE";
+    let every_byte_encoded: String = token.bytes().map(|byte| format!("%{byte:02x}")).collect();
+    let bodies = [
+        // A proxy that quotes the request path in its own error page.
+        format!("<html>502 for {PURCHASES}/subscriptionsv2/tokens/{in_the_path}</html>"),
+        // The token as the caller gave it.
+        format!("no purchase has the token {token}"),
+        // Other ways to percent-encode the same token: lower-case digits,
+        // every byte encoded, encoded twice.
+        "no purchase at tokens/S3CR3T%2fT0K3N%20VALUE".to_owned(),
+        format!("no purchase at tokens/{every_byte_encoded}"),
+        "no purchase at tokens/S3CR3T%252FT0K3N%2520VALUE".to_owned(),
+        // Two spellings in one body.
+        format!("{token} was requested as {in_the_path}"),
+        // Google's format, with the token in every member.
+        json!({
+            "error": {
+                "code": 502,
+                "message": format!("bad token {token}"),
+                "status": format!("STATUS {in_the_path}"),
+                "errors": [{
+                    "message": format!("bad token {every_byte_encoded}"),
+                    "domain": format!("domain {token}"),
+                    "reason": "reason S3CR3T%2fT0K3N%20VALUE"
+                }]
+            }
+        })
+        .to_string(),
+        // Far enough into the body for the excerpt to cut the token in two.
+        format!("{}{token}", "x".repeat(190)),
+    ];
+
+    for body in bodies {
+        let server = server_answering(502, &body).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get(token)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.as_api_error().map(|api| api.status), Some(502));
+        let text = all_text(&error);
+        assert!(text.contains("[purchase"), "{body}\n{text}");
+        for spelling in ["S3CR3T", "T0K3N", "%53%33", "%2fT0", "%2FT0", "%252F"] {
+            assert!(!text.contains(spelling), "{spelling} in {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_keeps_the_rest_of_what_the_server_said() {
+    // Only the token is replaced. What stands around it is not decoded, so an
+    // encoded line break does not become a real one in the message.
+    let server = server_answering(
+        502,
+        "no purchase at tokens/S3CR3T%2fT0K3N%20VALUE line%0Abreak 100%25",
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("S3CR3T/T0K3N VALUE")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.as_api_error().expect("an API error").message,
+        "no purchase at tokens/[purchase token] line%0Abreak 100%25"
+    );
+}
+
+#[tokio::test]
+async fn error_of_a_response_that_takes_too_much_work_to_search_keeps_its_status() {
+    // The token and the answer are made so that every place of every text
+    // spells most of the token before it turns out not to spell it.
+    let token = format!("{}B", "A".repeat(1023));
+    let entry = json!({
+        "message": "A".repeat(1024),
+        "domain": "global",
+        "reason": "backendError"
+    });
+    let body = json!({
+        "error": {
+            "code": 503,
+            "message": "A".repeat(1024),
+            "errors": vec![entry; 1000]
+        }
+    })
+    .to_string();
+    let server = server_answering(503, &body).await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get(&token)
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(api.status, 503);
+    assert!(api.is_retryable());
+    // The texts that were not searched for the token are left out.
+    assert!(api.message.len() < 1024, "{}", api.message.len());
+    assert!(api.reasons.len() < 1000, "{}", api.reasons.len());
+}
+
+#[tokio::test]
+async fn error_leaves_out_a_reason_that_was_not_searched() {
+    // The search for the token is given up in the `domain` of the entry, so
+    // the entry is left out rather than reported with an empty reason.
+    let token = format!("{}B", "A".repeat(1023));
+    let body = json!({
+        "error": {
+            "code": 503,
+            "message": "The service is currently unavailable.",
+            "status": "UNAVAILABLE",
+            "errors": [{
+                "domain": "A".repeat(1024),
+                "reason": "backendError",
+                "message": "The service is currently unavailable."
+            }]
+        }
+    })
+    .to_string();
+    let server = server_answering(503, &body).await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get(&token)
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(api.status_name.as_deref(), Some("UNAVAILABLE"));
+    assert_eq!(api.reason(), None);
+    assert!(api.reasons.is_empty());
+    assert_eq!(
+        error.to_string(),
+        "Google Play Developer API answered 503: The service is currently unavailable."
+    );
+}
+
+#[tokio::test]
+async fn error_keeps_what_the_server_said_when_it_holds_no_token() {
+    // Percent signs in a message that does not hold the token stay as they are.
+    let server = server_answering(400, "bad value %7B for 100%25 of requests").await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.as_api_error().expect("an API error").message,
+        "bad value %7B for 100%25 of requests"
+    );
+}
+
+#[tokio::test]
+async fn error_of_an_acknowledgement_does_not_reveal_the_purchase_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(format!(
+            "cannot POST {PURCHASES}/products/sword_001/tokens/S3CR3T_T0K3N:acknowledge"
+        )))
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .products()
+        .acknowledge("sword_001", "S3CR3T_T0K3N")
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(
+        api.message,
+        format!("cannot POST {PURCHASES}/products/sword_001/tokens/[purchase token]:acknowledge")
+    );
+    assert!(!all_text(&error).contains("S3CR3T_T0K3N"));
+}
+
+#[tokio::test]
+async fn does_not_follow_a_redirect() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .mount(&elsewhere)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/moved", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("SECRET_PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    // Following it would hand the request path to the other server as the
+    // Referer.
+    assert_eq!(error.as_api_error().map(|api| api.status), Some(307));
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+/// A server that answers its one request with `response`, byte for byte, and
+/// then closes the connection.
+fn server_answering_raw(response: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => request.extend_from_slice(&chunk[..read]),
+            }
+        }
+        let _ = stream.write_all(response.as_bytes());
+    });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn keeps_the_status_of_an_error_whose_body_breaks_off() {
+    // The body is shorter than its Content-Length says.
+    let base_url = server_answering_raw(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:9/moved\r\n\
+         Content-Length: 100\r\n\r\nshort",
+    );
+    let client = client_for(base_url);
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.as_api_error().map(|api| api.status),
+        Some(307),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn reports_a_success_whose_body_breaks_off_as_a_transport_error() {
+    let base_url =
+        server_answering_raw("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{ \"kind\":");
+    let client = client_for(base_url);
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn sends_nothing_for_an_argument_that_would_change_the_path() {
+    let server = server_answering(200, "{}").await;
+    let client = client_for(server.uri());
+    let app = client.app(PACKAGE);
+
+    // `Url` drops a `.` or `..` segment and strips tabs and newlines.
+    for value in [
+        ".",
+        "..",
+        ".\t.",
+        ".\n.",
+        "TOKEN\n",
+        "TO\rKEN",
+        "TO\u{0}KEN",
+        "\u{7f}",
+    ] {
+        let errors = [
+            app.subscriptions().get(value).await.unwrap_err(),
+            app.subscriptions()
+                .acknowledge(value, "TOKEN")
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .acknowledge("monthly001", value)
+                .await
+                .unwrap_err(),
+            app.products().get(value).await.unwrap_err(),
+            app.products()
+                .acknowledge(value, "TOKEN")
+                .await
+                .unwrap_err(),
+            app.products()
+                .acknowledge("sword_001", value)
+                .await
+                .unwrap_err(),
+            app.products().consume(value, "TOKEN").await.unwrap_err(),
+            app.products()
+                .consume("sword_001", value)
+                .await
+                .unwrap_err(),
+            client.app(value).products().get("TOKEN").await.unwrap_err(),
+        ];
+
+        for error in errors {
+            assert!(
+                matches!(error, Error::InvalidArgument(_)),
+                "{value:?}: {error:?}"
+            );
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn client_and_its_requests_can_move_between_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_send<T: Send>(_: T) {}
+
+    assert_send_sync::<Client>();
+    let client = client_for("http://127.0.0.1:9".to_owned());
+    let app = client.app(PACKAGE);
+    let fetch = app.subscriptions().get("TOKEN");
+    let consume = app.products().consume("sword_001", "TOKEN");
+    assert_send(fetch);
+    assert_send(consume);
+}
+
+#[test]
+fn build_needs_a_token_source() {
+    let error = Client::builder().build().unwrap_err();
+
+    assert!(matches!(error, Error::Configuration(_)), "{error:?}");
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "no token source was set"
+    );
+}
+
+#[test]
+fn build_needs_an_http_base_url() {
+    for base_url in [
+        "not a url",
+        "ftp://example.com/",
+        "mailto:someone@example.com",
+    ] {
+        let error = Client::builder()
+            .token_source(StaticToken::new("test-token"))
+            .base_url(base_url)
+            .build()
+            .unwrap_err();
+
+        assert!(
+            matches!(error, Error::Configuration(_)),
+            "{base_url}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn build_refuses_a_base_url_with_credentials_or_a_query() {
+    for base_url in [
+        "https://someone:hunter2@example.com/",
+        "https://hunter2@example.com/",
+        "https://example.com/?key=hunter2",
+        "https://example.com/#hunter2",
+    ] {
+        let builder = Client::builder()
+            .token_source(StaticToken::new("test-token"))
+            .base_url(base_url);
+        let shown = format!("{builder:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+
+        let error = builder.build().unwrap_err();
+
+        assert!(
+            matches!(error, Error::Configuration(_)),
+            "{base_url}: {error:?}"
+        );
+        let text = all_text(&error);
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+}
+
+#[test]
+fn debug_output_hides_the_token() {
+    let token = StaticToken::new("SECRET_ACCESS_TOKEN");
+    let client = Client::builder()
+        .token_source(token.clone())
+        .build()
+        .unwrap();
+
+    for text in [format!("{token:?}"), format!("{client:?}")] {
+        assert!(!text.contains("SECRET_ACCESS_TOKEN"), "{text}");
+    }
+}
+
+#[cfg(feature = "gcp-auth")]
+mod service_account_key {
+    use super::*;
+
+    const SECRET: &str = "S3CR3TK3YMAT3R1AL";
+    const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+
+    fn key(private_key: &str, token_uri: &str) -> String {
+        json!({
+            "type": "service_account",
+            "private_key": private_key,
+            "client_email": "someone@example.iam.gserviceaccount.com",
+            "token_uri": token_uri
+        })
+        .to_string()
+    }
+
+    /// Everything the error for an unusable key says.
+    fn refusal(key: &str) -> String {
+        let error = Client::builder().service_account_json(key).unwrap_err();
+        assert!(matches!(error, Error::Configuration(_)), "{error:?}");
+        all_text(&error)
+    }
+
+    #[test]
+    fn that_is_not_one_is_refused() {
+        let text = refusal("{ \"type\": \"service_account\" }");
+
+        assert!(text.contains("has no `private_key` member"), "{text}");
+    }
+
+    #[test]
+    fn encoded_twice_is_refused_without_quoting_it() {
+        let twice = serde_json::to_string(&key(SECRET, TOKEN_URI)).unwrap();
+
+        let text = refusal(&twice);
+
+        assert!(text.contains("encoded twice"), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
+    }
+
+    #[test]
+    fn with_its_private_key_on_one_line_is_refused_without_quoting_it() {
+        // The newlines of the PEM arrived as a backslash and an `n`, so the
+        // PEM parser stops at a line that holds the whole key. Its error
+        // prints that line as a list of bytes.
+        let pem = format!("-----BEGIN PRIVATE KEY-----\\n{SECRET}\\n-----END PRIVATE KEY-----\\n");
+        let as_bytes = format!("{:?}", SECRET.as_bytes());
+        let as_bytes = as_bytes.trim_matches(['[', ']']);
+
+        let text = refusal(&key(&pem, TOKEN_URI));
+
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains(as_bytes), "{text}");
+    }
+
+    #[test]
+    fn with_a_member_of_the_wrong_type_is_refused_without_quoting_it() {
+        let key = json!({
+            "private_key": SECRET,
+            "client_email": [SECRET],
+            "token_uri": TOKEN_URI
+        })
+        .to_string();
+
+        let text = refusal(&key);
+
+        assert!(!text.contains(SECRET), "{text}");
+    }
+
+    #[test]
+    fn with_a_token_uri_that_is_no_url_is_refused() {
+        // `gcp_auth` accepts such a key and panics when it first asks for a
+        // token.
+        for token_uri in ["", "not a uri", "oauth2.googleapis.com/token"] {
+            let text = refusal(&key(SECRET, token_uri));
+
+            assert!(text.contains("token_uri"), "{token_uri}: {text}");
+            assert!(!text.contains(SECRET), "{text}");
+        }
+    }
+
+    #[test]
+    fn file_that_is_missing_is_refused() {
+        let error = Client::builder()
+            .service_account_file("no/such/service-account.json")
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Configuration(_)), "{error:?}");
+        assert!(
+            all_text(&error).contains("failed to read the service account key file"),
+            "{error:?}"
+        );
+    }
+}

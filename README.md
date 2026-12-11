@@ -14,51 +14,114 @@ The crate is for backends that sell subscriptions or one-time products through
 Google Play.
 
 - **Real-time developer notifications.** Parses the Cloud Pub/Sub messages
-  Google Play sends when a purchase changes. Available now.
-- **Purchases API client.** Fetches subscription and one-time product
-  purchases, acknowledges and consumes them. In progress.
+  Google Play sends when a purchase changes.
+- **Purchase resources.** Typed subscription and one-time product purchases,
+  with the checks a backend needs: does the purchase give access, does it
+  still need to be acknowledged.
+- **Client.** Fetches a purchase from the Google Play Developer API, and
+  acknowledges or consumes it. Signs in with a service account key or with
+  Application Default Credentials.
 
 ## Example
 
-Handling the body of a Pub/Sub push request:
+A notification says only that a purchase changed, so a handler parses it,
+fetches the purchase it names and acts on its state:
 
-```rust
-use google_play_billing::rtdn::{Notification, ParseError, PushEnvelope};
+```rust,no_run
+use google_play_billing::client::Client;
+use google_play_billing::purchases::SubscriptionPurchaseV2;
+use google_play_billing::rtdn::{Notification, PushEnvelope};
 
-fn handle_push(body: &[u8]) -> Result<(), ParseError> {
-    let envelope = PushEnvelope::from_slice(body)?;
-    let notification = envelope.notification()?;
+type Error = Box<dyn std::error::Error>;
+
+async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Error> {
+    let notification = PushEnvelope::from_slice(body)?.notification()?;
+    let app = client.app(&notification.package_name);
 
     match &notification.payload {
-        Notification::Subscription(subscription) => {
-            // The notification says only that something changed. Fetch the
-            // purchase behind `subscription.purchase_token` from the Google
-            // Play Developer API to learn its state.
-            println!("subscription: {}", subscription.notification_type);
+        Notification::Subscription(change) => {
+            let purchase = app.subscriptions().get(&change.purchase_token).await?;
+            // Store first. The acknowledgement comes after, and only if
+            // storing worked.
+            store_subscription(&change.purchase_token, &purchase).await?;
+            let product_id = purchase.line_items.first().and_then(|item| item.product_id.as_deref());
+            if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
+                app.subscriptions()
+                    .acknowledge(product_id, &change.purchase_token)
+                    .await?;
+            }
         }
-        Notification::OneTimeProduct(product) => {
-            println!("one-time product: {}", product.notification_type);
-        }
-        Notification::VoidedPurchase(voided) => {
-            println!("voided {}: {}", voided.product_type, voided.refund_type);
+        Notification::OneTimeProduct(change) => {
+            let purchase = app.products().get(&change.purchase_token).await?;
+            if purchase.is_purchased() {
+                // Store the product for the user, then acknowledge or consume it.
+            }
         }
         Notification::Test(_) => println!("Pub/Sub is wired up"),
-        _ => println!("a kind of notification this handler does not use"),
+        _ => {}
     }
     Ok(())
 }
+
+/// Stores the purchase token and `purchase.grants_access()` for the user the
+/// purchase belongs to.
+async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchaseV2) -> Result<(), Error> {
+    // Find the user through `purchase.external_account_identifiers` or your
+    // own record of `purchase.linked_purchase_token`. A resubscription made
+    // in the Play Store may have neither. Its
+    // `purchase.out_of_app_purchase_context` then names the user's expired
+    // purchase, and Google Play drops that once the purchase is acknowledged.
+    todo!()
+}
 ```
 
-The example prints only the kind of event. Purchase tokens, refund tokens and
-the obfuscated account and profile IDs identify a purchase or its buyer, so
-keep them, and the `Debug` output that contains them, out of your logs.
+Purchase tokens, refund tokens and the account and profile IDs identify a
+purchase or its buyer, and a purchase made with Subscribe with Google carries
+the buyer's name and email address. Keep them, and the `Debug` output of the
+notifications and purchases that contain them, out of your logs. The errors of
+the client leave out the request URL and the purchase token of the request for
+the same reason.
+
+## Credentials
+
+The client needs an account that has access to the app in the Play Console,
+usually a service account:
+
+```rust,no_run
+use google_play_billing::client::Client;
+
+fn client() -> Result<Client, google_play_billing::client::Error> {
+    Client::builder()
+        .service_account_file("service-account.json")?
+        .build()
+}
+```
+
+`application_default_credentials` picks up the environment instead, and
+`token_source` takes any other source of access tokens.
+
+## Feature flags
+
+Both are on by default.
+
+- `client`: the HTTP client, built on `reqwest` with `rustls`. It runs on a
+  Tokio runtime that has the I/O and time drivers, as the one `#[tokio::main]`
+  starts has.
+- `gcp-auth`: access tokens through the `gcp_auth` crate.
+
+Without them the crate only parses and pulls in no HTTP or TLS stack.
 
 ## Compatibility with Google's changes
 
-Google adds fields, notification kinds and type codes without notice. The types
+Google adds fields, notification kinds and constants without notice. The types
 in this crate are `#[non_exhaustive]`, and a value the crate does not know
 parses to an `Unknown` variant instead of an error, so your endpoint keeps
 working until you upgrade.
+
+The purchase resources mirror revision `20261210` of the API. A test parses an
+instance with every field of that revision set, and another goes through every
+constant the revision lists, so a field or a constant the crate misses does
+not go unnoticed.
 
 ## Minimum supported Rust version
 

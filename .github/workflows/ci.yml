@@ -41,6 +41,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --all-features
+      # The parsing half has to build and pass without the client.
+      - run: cargo test --no-default-features
+      - run: cargo test --no-default-features --features client
 
   msrv:
     name: minimum supported Rust version
