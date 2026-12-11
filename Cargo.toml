@@ -1,0 +1,29 @@
+[package]
+name = "google-play-billing"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Unofficial server-side library for Google Play Billing: parsing of real-time developer notifications"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jjjjjunhyung/google-play-billing"
+documentation = "https://docs.rs/google-play-billing"
+readme = "README.md"
+keywords = ["google-play", "billing", "subscription", "iap", "rtdn"]
+categories = ["api-bindings", "web-programming"]
+exclude = [".github/"]
+
+# The lower bounds are checked by the minimal-versions job in CI.
+[dependencies]
+base64 = "0.23"
+chrono = { version = "0.4.38", default-features = false, features = ["std", "serde"] }
+serde = { version = "1.0.105", features = ["derive"] }
+serde_json = "1.0.60"
+thiserror = "2"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

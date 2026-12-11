@@ -1,0 +1,291 @@
+//! Real-time developer notifications (RTDN).
+//!
+//! Google Play publishes a [`DeveloperNotification`] to a Cloud Pub/Sub topic
+//! each time a purchase changes. This module parses those messages. It needs no
+//! network access and no credentials.
+//!
+//! A notification says only *that* a purchase changed. Google's guidance is to
+//! call the Google Play Developer API after every notification to get the
+//! complete state of the purchase. Keep in mind that Pub/Sub can deliver a
+//! message more than once and does not keep messages in order by default.
+//!
+//! # Push subscriptions
+//!
+//! A push subscription posts each message to your endpoint wrapped in a JSON
+//! envelope. Parse the request body with [`PushEnvelope`]:
+//!
+//! ```
+//! use google_play_billing::rtdn::{Notification, PushEnvelope, SubscriptionNotificationType};
+//!
+//! # fn main() -> Result<(), google_play_billing::rtdn::ParseError> {
+//! let body = br#"{
+//!   "message": {
+//!     "data": "eyJ2ZXJzaW9uIjoiMS4wIiwicGFja2FnZU5hbWUiOiJjb20uc29tZS50aGluZyIsImV2ZW50VGltZU1pbGxpcyI6IjE1MDMzNDk1NjYxNjgiLCJzdWJzY3JpcHRpb25Ob3RpZmljYXRpb24iOnsidmVyc2lvbiI6IjEuMCIsIm5vdGlmaWNhdGlvblR5cGUiOjQsInB1cmNoYXNlVG9rZW4iOiJQVVJDSEFTRV9UT0tFTiJ9fQ==",
+//!     "messageId": "136969346945"
+//!   },
+//!   "subscription": "projects/myproject/subscriptions/mysubscription"
+//! }"#;
+//!
+//! let envelope = PushEnvelope::from_slice(body)?;
+//! let notification = envelope.notification()?;
+//! assert_eq!(notification.package_name, "com.some.thing");
+//!
+//! match &notification.payload {
+//!     Notification::Subscription(subscription) => {
+//!         assert_eq!(
+//!             subscription.notification_type,
+//!             SubscriptionNotificationType::Purchased
+//!         );
+//!         assert_eq!(subscription.purchase_token, "PURCHASE_TOKEN");
+//!     }
+//!     _ => unreachable!("the sample is a subscription notification"),
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Pull subscriptions and unwrapped push
+//!
+//! A pull subscriber, or a push subscription with payload unwrapping, receives
+//! the notification JSON directly. Parse it with
+//! [`DeveloperNotification::from_slice`].
+//!
+//! # Values this crate does not know
+//!
+//! Google adds notification kinds and type codes over time. An unknown kind
+//! parses to [`Notification::Unknown`] and an unknown code to the `Unknown`
+//! variant of its enum, so a new value never turns into a parse error.
+//!
+//! # Integer fields
+//!
+//! Google's samples write `eventTimeMillis` as a string, while its reference
+//! types the field as a number. `eventTimeMillis` and the type codes are
+//! therefore read from a JSON integer or from a string holding a decimal
+//! integer. A number with a fraction or an exponent is rejected. Whether the
+//! number `-0` counts as an integer is up to `serde_json` and varies with its
+//! version, its features and the way the JSON is read.
+//!
+//! # Logging
+//!
+//! Purchase tokens, refund tokens and the obfuscated account and profile IDs
+//! identify a purchase or its buyer. The `Debug` output of a notification
+//! contains them, so keep it out of your logs.
+
+mod pubsub;
+mod types;
+
+use std::error::Error as StdError;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub use pubsub::{PubsubMessage, PushEnvelope};
+pub use types::{
+    OneTimeProductNotification, OneTimeProductNotificationType, PendingRefundReviewNotification,
+    RefundReason, SubscriptionNotification, SubscriptionNotificationType, TestNotification,
+    VoidedProductType, VoidedPurchaseNotification, VoidedRefundType,
+};
+
+type BoxError = Box<dyn StdError + Send + Sync + 'static>;
+
+/// Why a notification could not be parsed.
+///
+/// The underlying cause is available through
+/// [`source`](std::error::Error::source).
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ParseError {
+    /// The request body is not a Pub/Sub push envelope.
+    #[error("invalid Pub/Sub push envelope")]
+    Envelope(#[source] BoxError),
+    /// The Pub/Sub message carries no data.
+    #[error("Pub/Sub message has no data")]
+    EmptyData,
+    /// The data of the Pub/Sub message is not valid base64.
+    #[error("Pub/Sub message data is not valid base64")]
+    Base64(#[source] BoxError),
+    /// The decoded data is not a developer notification.
+    #[error("invalid developer notification")]
+    Notification(#[source] BoxError),
+}
+
+/// A message Google Play sends when a purchase changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WireNotification", into = "WireNotification")]
+#[non_exhaustive]
+pub struct DeveloperNotification {
+    /// Version of the notification format, `"1.0"` at the time of writing.
+    pub version: String,
+    /// Package name of the app the notification is about.
+    pub package_name: String,
+    /// When the event happened.
+    pub event_time: DateTime<Utc>,
+    /// The part of the notification that depends on its kind.
+    ///
+    /// Google sends exactly one kind per notification. Should a message carry
+    /// several, the first of subscription, one-time product, voided purchase,
+    /// refund review and test is kept.
+    pub payload: Notification,
+}
+
+/// The kind-specific part of a [`DeveloperNotification`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Notification {
+    /// A subscription purchase changed.
+    Subscription(SubscriptionNotification),
+    /// A one-time product purchase changed.
+    OneTimeProduct(OneTimeProductNotification),
+    /// A purchase was voided.
+    VoidedPurchase(VoidedPurchaseNotification),
+    /// A refund request waits for the developer's review.
+    PendingRefundReview(PendingRefundReviewNotification),
+    /// A test message sent from the Play Console.
+    Test(TestNotification),
+    /// A kind of notification this version of the crate does not know.
+    Unknown(UnknownNotification),
+}
+
+/// A notification of a kind this version of the crate does not know.
+///
+/// It comes only from parsing, which keeps the members the crate did not
+/// recognise so that the notification can still be inspected or passed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownNotification {
+    members: Map<String, Value>,
+}
+
+impl UnknownNotification {
+    /// The members the crate did not recognise, by their JSON name.
+    ///
+    /// Numbers are held as `serde_json` numbers, so an integer outside the
+    /// 64-bit range loses precision.
+    pub fn members(&self) -> &Map<String, Value> {
+        &self.members
+    }
+}
+
+impl DeveloperNotification {
+    /// Parses the JSON document of a notification.
+    ///
+    /// This is the base64-decoded `data` of the Pub/Sub message.
+    pub fn from_slice(json: &[u8]) -> Result<Self, ParseError> {
+        serde_json::from_slice(json).map_err(|error| ParseError::Notification(error.into()))
+    }
+
+    /// Decodes the base64 `data` of a Pub/Sub message and parses it.
+    pub fn from_base64(data: &str) -> Result<Self, ParseError> {
+        if data.is_empty() {
+            return Err(ParseError::EmptyData);
+        }
+        let json = STANDARD
+            .decode(data)
+            .map_err(|error| ParseError::Base64(error.into()))?;
+        Self::from_slice(&json)
+    }
+
+    /// The purchase token the notification refers to, if its kind carries one.
+    pub fn purchase_token(&self) -> Option<&str> {
+        match &self.payload {
+            Notification::Subscription(notification) => Some(&notification.purchase_token),
+            Notification::OneTimeProduct(notification) => Some(&notification.purchase_token),
+            Notification::VoidedPurchase(notification) => Some(&notification.purchase_token),
+            Notification::PendingRefundReview(_)
+            | Notification::Test(_)
+            | Notification::Unknown(_) => None,
+        }
+    }
+}
+
+impl std::str::FromStr for DeveloperNotification {
+    type Err = ParseError;
+
+    fn from_str(json: &str) -> Result<Self, Self::Err> {
+        Self::from_slice(json.as_bytes())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireNotification {
+    #[serde(default)]
+    version: String,
+    package_name: String,
+    #[serde(with = "crate::serde_util::millis")]
+    event_time_millis: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subscription_notification: Option<SubscriptionNotification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    one_time_product_notification: Option<OneTimeProductNotification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voided_purchase_notification: Option<VoidedPurchaseNotification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_refund_review_notification: Option<PendingRefundReviewNotification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_notification: Option<TestNotification>,
+    #[serde(flatten)]
+    other: Map<String, Value>,
+}
+
+impl From<WireNotification> for DeveloperNotification {
+    fn from(wire: WireNotification) -> Self {
+        // Google documents the kinds as mutually exclusive, so the order only
+        // matters for a malformed message.
+        let payload = if let Some(notification) = wire.subscription_notification {
+            Notification::Subscription(notification)
+        } else if let Some(notification) = wire.one_time_product_notification {
+            Notification::OneTimeProduct(notification)
+        } else if let Some(notification) = wire.voided_purchase_notification {
+            Notification::VoidedPurchase(notification)
+        } else if let Some(notification) = wire.pending_refund_review_notification {
+            Notification::PendingRefundReview(notification)
+        } else if let Some(notification) = wire.test_notification {
+            Notification::Test(notification)
+        } else {
+            Notification::Unknown(UnknownNotification {
+                members: wire.other,
+            })
+        };
+        Self {
+            version: wire.version,
+            package_name: wire.package_name,
+            event_time: wire.event_time_millis,
+            payload,
+        }
+    }
+}
+
+impl From<DeveloperNotification> for WireNotification {
+    fn from(notification: DeveloperNotification) -> Self {
+        let mut wire = Self {
+            version: notification.version,
+            package_name: notification.package_name,
+            event_time_millis: notification.event_time,
+            subscription_notification: None,
+            one_time_product_notification: None,
+            voided_purchase_notification: None,
+            pending_refund_review_notification: None,
+            test_notification: None,
+            other: Map::new(),
+        };
+        match notification.payload {
+            Notification::Subscription(payload) => wire.subscription_notification = Some(payload),
+            Notification::OneTimeProduct(payload) => {
+                wire.one_time_product_notification = Some(payload);
+            }
+            Notification::VoidedPurchase(payload) => {
+                wire.voided_purchase_notification = Some(payload);
+            }
+            Notification::PendingRefundReview(payload) => {
+                wire.pending_refund_review_notification = Some(payload);
+            }
+            Notification::Test(payload) => wire.test_notification = Some(payload),
+            // Parsing never leaves a named member in here, so nothing collides.
+            Notification::Unknown(unknown) => wire.other = unknown.members,
+        }
+        wire
+    }
+}
