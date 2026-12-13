@@ -4,7 +4,9 @@
 [![docs.rs](https://docs.rs/google-play-billing/badge.svg)](https://docs.rs/google-play-billing)
 [![CI](https://github.com/jjjjjunhyung/google-play-billing/actions/workflows/ci.yml/badge.svg)](https://github.com/jjjjjunhyung/google-play-billing/actions/workflows/ci.yml)
 
-Unofficial server-side library for [Google Play Billing] in Rust.
+Unofficial server-side library for [Google Play Billing] in Rust. A backend
+uses it to verify the in-app purchases and subscriptions of an Android app,
+and to follow them through real-time developer notifications (RTDN).
 
 This project is not affiliated with or endorsed by Google. Google Play is a
 trademark of Google LLC.
@@ -12,16 +14,23 @@ trademark of Google LLC.
 ## What it does
 
 The crate is for backends that sell subscriptions or one-time products through
-Google Play.
+Google Play. It covers the server side of Google Play Billing: purchase
+verification by purchase token (what other stores call receipt validation),
+acknowledgement and consumption, and the notifications that tell when a
+purchase changes.
 
 - **Real-time developer notifications.** Parses the Cloud Pub/Sub messages
-  Google Play sends when a purchase changes.
+  Google Play sends when a purchase changes, from a push or a pull
+  subscription.
 - **Purchase resources.** Typed subscription and one-time product purchases,
   with the checks a backend needs: does the purchase give access, does it
   still need to be acknowledged.
-- **Client.** Fetches a purchase from the Google Play Developer API, and
-  acknowledges or consumes it. Signs in with a service account key or with
-  Application Default Credentials.
+- **Client.** Fetches a purchase from the Google Play Developer API by its
+  purchase token, and acknowledges or consumes it. Signs in with a service
+  account key or with Application Default Credentials.
+
+The other parts of the Google Play Developer API, such as publishing an app
+or managing its products, are out of scope.
 
 ## Installation
 

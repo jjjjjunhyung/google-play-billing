@@ -1,14 +1,14 @@
 [package]
 name = "google-play-billing"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
-description = "Unofficial server-side library for Google Play Billing: real-time developer notifications and the purchases API"
+description = "Unofficial server-side library for Google Play Billing: verify Android in-app purchases and subscriptions, and parse real-time developer notifications (RTDN)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jjjjjunhyung/google-play-billing"
 documentation = "https://docs.rs/google-play-billing"
 readme = "README.md"
-keywords = ["google-play", "billing", "subscription", "iap", "rtdn"]
+keywords = ["google-play", "android", "iap", "in-app-purchase", "subscription"]
 categories = ["api-bindings", "web-programming"]
 exclude = [".github/", "tools/"]
 

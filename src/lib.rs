@@ -1,4 +1,6 @@
-//! Unofficial server-side library for [Google Play Billing].
+//! Unofficial server-side library for [Google Play Billing]: verify the
+//! in-app purchases and subscriptions of an Android app on a backend, and
+//! follow them through real-time developer notifications (RTDN).
 //!
 //! This crate is for backends that sell subscriptions or one-time products
 //! through Google Play. It is not affiliated with or endorsed by Google.
