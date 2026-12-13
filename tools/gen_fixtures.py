@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generates the full-coverage fixtures under tests/fixtures.
 
-For each resource this crate models, the script walks its schema in Google's
-discovery document and writes a JSON instance in which every field is set to
-a made-up value. The tests parse these files and serialize them again: a
-field the crate does not model, or models with the wrong type, shows up as a
-difference.
+For each resource and request body this crate models, the script walks its
+schema in Google's discovery document and writes a JSON instance in which
+every field is set to a made-up value. The tests parse these files and
+serialize them again: a field the crate does not model, or models with the
+wrong type, shows up as a difference.
 
 It also writes enum_values.json, the constants the document lists for every
 enum field of those resources. The tests check that each has a named variant.
@@ -26,6 +26,10 @@ DISCOVERY_URL = "https://androidpublisher.googleapis.com/$discovery/rest?version
 ROOTS = {
     "SubscriptionPurchaseV2": "subscription_purchase_v2.full.json",
     "ProductPurchaseV2": "product_purchase_v2.full.json",
+    "VoidedPurchasesListResponse": "voided_purchases_list_response.full.json",
+    "BatchGetOrdersResponse": "batch_get_orders_response.full.json",
+    "CancelSubscriptionPurchaseRequest": "cancel_subscription_purchase_request.full.json",
+    "RevokeSubscriptionPurchaseRequest": "revoke_subscription_purchase_request.full.json",
 }
 OUT_DIR = pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 

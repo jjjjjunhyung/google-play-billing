@@ -1,0 +1,6 @@
+{
+  "cancellationContext": {
+    "cancellationType": "USER_REQUESTED_STOP_RENEWALS",
+    "etag": "etag-value"
+  }
+}

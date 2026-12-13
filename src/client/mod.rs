@@ -1,8 +1,11 @@
-//! A client for the purchases part of the Google Play Developer API.
+//! A client for the purchases and orders parts of the Google Play Developer
+//! API.
 //!
 //! The client fetches the state of a purchase and acknowledges or consumes
-//! it. It needs an OAuth 2.0 access token for an account that has access to
-//! the app in the Play Console, usually a service account.
+//! it. It also cancels and revokes subscriptions, lists the purchases that
+//! were voided, and fetches and refunds orders. It needs an OAuth 2.0 access
+//! token for an account that has access to the app in the Play Console,
+//! usually a service account.
 //!
 #![cfg_attr(feature = "gcp-auth", doc = "```no_run")]
 #![cfg_attr(not(feature = "gcp-auth"), doc = "```ignore")]
@@ -45,6 +48,13 @@
 //! the request went out, or the server turned the request away over HTTP/2
 //! (`REFUSED_STREAM`, or a graceful `GOAWAY`).
 //!
+//! A method that changes something, such as an acknowledgement, a
+//! cancellation or a refund, is done once Google Play answers with a success
+//! status, and the client reports it as done even if the rest of that answer
+//! does not arrive. A request that fails without an answer, as one that
+//! times out does, may have been carried out all the same: fetch the
+//! purchase or the order to find out.
+//!
 //! Redirects are not followed, so that the purchase token in the request
 //! path is not passed on to another server. A redirect comes back as an
 //! [`ApiError`] with its `3xx` status.
@@ -55,13 +65,16 @@
 
 mod auth;
 mod error;
+mod members;
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Method, Url};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use auth::{SCOPE, StaticToken, TokenFuture, TokenSource};
@@ -69,7 +82,11 @@ pub use error::{ApiError, Error, ErrorReason};
 
 use error::Blotter;
 
-use crate::purchases::{ProductPurchaseV2, SubscriptionPurchaseV2};
+use crate::orders::{BatchGetOrdersResponse, Order};
+use crate::purchases::{
+    CancellationContext, ProductPurchaseV2, RevocationContext, SubscriptionPurchaseV2,
+    VoidedPurchasesListResponse,
+};
 
 const DEFAULT_BASE_URL: &str = "https://androidpublisher.googleapis.com/";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,7 +96,8 @@ const USER_AGENT: &str = concat!("google-play-billing-rs/", env!("CARGO_PKG_VERS
 /// members.
 const EMPTY_OBJECT: &str = "{}";
 
-/// A client for the purchases part of the Google Play Developer API.
+/// A client for the purchases and orders parts of the Google Play Developer
+/// API.
 ///
 /// Cloning is cheap and the clones share connections and tokens, so build
 /// one client and reuse it.
@@ -104,8 +122,8 @@ impl Client {
         }
     }
 
-    /// The purchases of one app, named by its package name, for example
-    /// `com.example.app`.
+    /// The purchases and orders of one app, named by its package name, for
+    /// example `com.example.app`.
     pub fn app<'a>(&'a self, package_name: &'a str) -> App<'a> {
         App {
             client: self,
@@ -113,16 +131,17 @@ impl Client {
         }
     }
 
-    /// Sends one request, and reads the body of a success response with
-    /// `read`. `body` is the JSON body of a method that takes one, and
-    /// `purchase_token` is the token in the path of `url`.
+    /// Sends one request, and hands the body of a success response to
+    /// `read`, or the error that kept the body from arriving. `body` is the
+    /// JSON body of a method that takes one, and `purchase_token` is the
+    /// token in the path of `url`, if it holds one.
     async fn send<T>(
         &self,
         method: Method,
         url: Url,
-        body: Option<&'static str>,
-        purchase_token: &str,
-        read: impl FnOnce(&[u8], &mut Blotter<'_>) -> Result<T, Error>,
+        body: Option<String>,
+        purchase_token: Option<&str>,
+        read: impl FnOnce(Result<&[u8], Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let access_token = self
             .inner
@@ -141,7 +160,7 @@ impl Client {
             None if method == Method::POST => request.header(CONTENT_LENGTH, "0"),
             None => request,
         };
-        // The URL holds the purchase token, so it is kept out of the error.
+        // The URL can hold a purchase token, so it is kept out of the error.
         let response = request
             .send()
             .await
@@ -149,10 +168,15 @@ impl Client {
         let status = response.status();
         let body = response.bytes().await;
         // A server can repeat in its answer what the request carried.
-        let mut blotter = Blotter::new(purchase_token, &access_token);
+        let mut blotter = Blotter::new(purchase_token.unwrap_or_default(), &access_token);
         if status.is_success() {
-            let body = body.map_err(|error| Error::Transport(error.without_url().into()))?;
-            read(&body, &mut blotter)
+            match body {
+                Ok(body) => read(Ok(&body), &mut blotter),
+                Err(error) => read(
+                    Err(Error::Transport(error.without_url().into())),
+                    &mut blotter,
+                ),
+            }
         } else {
             // The status says what went wrong even when the body that came
             // with it could not be read to its end.
@@ -315,6 +339,7 @@ enum Argument {
     SubscriptionId,
     ProductId,
     PurchaseToken,
+    OrderId,
 }
 
 impl Argument {
@@ -330,6 +355,7 @@ impl Argument {
                 Self::SubscriptionId => "the subscription ID is empty",
                 Self::ProductId => "the product ID is empty",
                 Self::PurchaseToken => "the purchase token is empty",
+                Self::OrderId => "the order ID is empty",
             }
         } else if matches!(value, "." | "..") || value.chars().any(|c| c.is_ascii_control()) {
             match self {
@@ -341,6 +367,7 @@ impl Argument {
                 Self::PurchaseToken => {
                     "the purchase token is `.` or `..` or holds a control character"
                 }
+                Self::OrderId => "the order ID is `.` or `..` or holds a control character",
             }
         } else {
             return Ok(());
@@ -349,7 +376,36 @@ impl Argument {
     }
 }
 
-/// The purchases of one app. Made by [`Client::app`].
+/// Adds query parameters to a URL. The values are percent-encoded. A URL
+/// that gets no parameter is left without a `?`.
+fn add_query<'a>(url: &mut Url, parameters: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    let mut parameters = parameters.into_iter().peekable();
+    if parameters.peek().is_some() {
+        url.query_pairs_mut().extend_pairs(parameters);
+    }
+}
+
+/// Writes the body of a request as JSON.
+fn json_body(body: &impl Serialize) -> Result<String, Error> {
+    serde_json::to_string(body)
+        .map_err(|_| Error::InvalidArgument("the request body cannot be written as JSON"))
+}
+
+/// The body of `purchases.subscriptionsv2.cancel`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelSubscriptionPurchaseRequest<'a> {
+    cancellation_context: &'a CancellationContext,
+}
+
+/// The body of `purchases.subscriptionsv2.revoke`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokeSubscriptionPurchaseRequest<'a> {
+    revocation_context: &'a RevocationContext,
+}
+
+/// The purchases and orders of one app. Made by [`Client::app`].
 #[derive(Debug, Clone, Copy)]
 pub struct App<'a> {
     client: &'a Client,
@@ -367,7 +423,17 @@ impl<'a> App<'a> {
         Products { app: self }
     }
 
-    /// Builds the URL of a purchases endpoint of the app. Each segment is
+    /// The purchases of the app that were voided.
+    pub fn voided_purchases(self) -> VoidedPurchases<'a> {
+        VoidedPurchases { app: self }
+    }
+
+    /// The orders of the app.
+    pub fn orders(self) -> Orders<'a> {
+        Orders { app: self }
+    }
+
+    /// Builds the URL of an endpoint of the app. Each segment is
     /// percent-encoded, and [`Argument::check`] has refused the values that
     /// encoding does not keep in their segment.
     fn url(self, segments: &[&str]) -> Result<Url, Error> {
@@ -376,35 +442,37 @@ impl<'a> App<'a> {
         url.path_segments_mut()
             .map_err(|()| Error::Configuration("the base URL cannot hold a path".into()))?
             .pop_if_empty()
-            .extend([
-                "androidpublisher",
-                "v3",
-                "applications",
-                self.package_name,
-                "purchases",
-            ])
+            .extend(["androidpublisher", "v3", "applications", self.package_name])
             .extend(segments);
         Ok(url)
     }
 
+    /// Fetches what is at `url`. `purchase_token` is the token in its path,
+    /// if it holds one.
     async fn get<T: DeserializeOwned>(
         self,
-        segments: &[&str],
-        purchase_token: &str,
+        url: Url,
+        purchase_token: Option<&str>,
     ) -> Result<T, Error> {
-        let url = self.url(segments)?;
         self.client
-            .send(Method::GET, url, None, purchase_token, error::decode)
+            .send(Method::GET, url, None, purchase_token, |body, blotter| {
+                error::decode(body?, blotter)
+            })
             .await
     }
 
+    /// Posts to `url`, with a JSON body if the method takes one.
+    /// `purchase_token` is the token in the path, if it holds one.
+    ///
+    /// The methods posted to answer with nothing the caller needs, so the
+    /// success status is the whole answer: Google Play has done what was
+    /// asked, also when the body that came with the status broke off.
     async fn post(
         self,
-        segments: &[&str],
-        body: Option<&'static str>,
-        purchase_token: &str,
+        url: Url,
+        body: Option<String>,
+        purchase_token: Option<&str>,
     ) -> Result<(), Error> {
-        let url = self.url(segments)?;
         self.client
             .send(Method::POST, url, body, purchase_token, |_, _| Ok(()))
             .await
@@ -422,12 +490,10 @@ impl Subscriptions<'_> {
     /// (`purchases.subscriptionsv2.get`).
     pub async fn get(self, purchase_token: &str) -> Result<SubscriptionPurchaseV2, Error> {
         Argument::PurchaseToken.check(purchase_token)?;
-        self.app
-            .get(
-                &["subscriptionsv2", "tokens", purchase_token],
-                purchase_token,
-            )
-            .await
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", purchase_token])?;
+        self.app.get(url, Some(purchase_token)).await
     }
 
     /// Acknowledges a subscription purchase
@@ -452,13 +518,61 @@ impl Subscriptions<'_> {
         Argument::SubscriptionId.check(subscription_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
         let action = format!("{purchase_token}:acknowledge");
+        let url = self.app.url(&[
+            "purchases",
+            "subscriptions",
+            subscription_id,
+            "tokens",
+            &action,
+        ])?;
         self.app
-            .post(
-                &["subscriptions", subscription_id, "tokens", &action],
-                Some(EMPTY_OBJECT),
-                purchase_token,
-            )
+            .post(url, Some(EMPTY_OBJECT.to_owned()), Some(purchase_token))
             .await
+    }
+
+    /// Cancels a subscription purchase
+    /// (`purchases.subscriptionsv2.cancel`).
+    ///
+    /// A cancellation stops the payments to come. It refunds nothing and
+    /// takes nothing back: the user keeps the subscription until it expires.
+    /// `context` says who asked for it, which decides whether the user can
+    /// restore the subscription: see [`CancellationType`](crate::purchases::CancellationType).
+    pub async fn cancel(
+        self,
+        purchase_token: &str,
+        context: &CancellationContext,
+    ) -> Result<(), Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(&CancelSubscriptionPurchaseRequest {
+            cancellation_context: context,
+        })?;
+        let action = format!("{purchase_token}:cancel");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        self.app.post(url, Some(body), Some(purchase_token)).await
+    }
+
+    /// Revokes a subscription purchase
+    /// (`purchases.subscriptionsv2.revoke`).
+    ///
+    /// What is revoked ends at once, and the user is refunded the way
+    /// `context` says: in full, for the time that was left, or for one item
+    /// of a subscription with add-ons. See [`RevocationContext`].
+    pub async fn revoke(
+        self,
+        purchase_token: &str,
+        context: &RevocationContext,
+    ) -> Result<(), Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(&RevokeSubscriptionPurchaseRequest {
+            revocation_context: context,
+        })?;
+        let action = format!("{purchase_token}:revoke");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        self.app.post(url, Some(body), Some(purchase_token)).await
     }
 }
 
@@ -473,9 +587,10 @@ impl Products<'_> {
     /// (`purchases.productsv2.getproductpurchasev2`).
     pub async fn get(self, purchase_token: &str) -> Result<ProductPurchaseV2, Error> {
         Argument::PurchaseToken.check(purchase_token)?;
-        self.app
-            .get(&["productsv2", "tokens", purchase_token], purchase_token)
-            .await
+        let url = self
+            .app
+            .url(&["purchases", "productsv2", "tokens", purchase_token])?;
+        self.app.get(url, Some(purchase_token)).await
     }
 
     /// Acknowledges a purchase of a product that is not consumed
@@ -484,12 +599,11 @@ impl Products<'_> {
         Argument::ProductId.check(product_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
         let action = format!("{purchase_token}:acknowledge");
+        let url = self
+            .app
+            .url(&["purchases", "products", product_id, "tokens", &action])?;
         self.app
-            .post(
-                &["products", product_id, "tokens", &action],
-                Some(EMPTY_OBJECT),
-                purchase_token,
-            )
+            .post(url, Some(EMPTY_OBJECT.to_owned()), Some(purchase_token))
             .await
     }
 
@@ -500,13 +614,262 @@ impl Products<'_> {
         Argument::ProductId.check(product_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
         let action = format!("{purchase_token}:consume");
+        let url = self
+            .app
+            .url(&["purchases", "products", product_id, "tokens", &action])?;
         // The method takes no request body.
-        self.app
-            .post(
-                &["products", product_id, "tokens", &action],
-                None,
-                purchase_token,
-            )
-            .await
+        self.app.post(url, None, Some(purchase_token)).await
+    }
+}
+
+/// The purchases of an app that were voided. Made by
+/// [`App::voided_purchases`].
+#[derive(Debug, Clone, Copy)]
+pub struct VoidedPurchases<'a> {
+    app: App<'a>,
+}
+
+impl VoidedPurchases<'_> {
+    /// Lists the purchases of the app that were voided
+    /// (`purchases.voidedpurchases.list`): cancelled, charged back, or
+    /// refunded and taken back from the user. A refund that left the user
+    /// what was bought is not on the list.
+    ///
+    /// Google Play lists a voided purchase for 30 days, and a later call
+    /// returns it again, so handle each entry once. One call answers one
+    /// page, of up to 1000 purchases, and the token of a page leads to the
+    /// next one:
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error, VoidedPurchasesQuery};
+    ///
+    /// # async fn example(client: &Client) -> Result<(), Error> {
+    /// let app = client.app("com.example.app");
+    /// let mut query = VoidedPurchasesQuery::new()
+    ///     .with_subscriptions()
+    ///     .with_quantity_based_partial_refunds();
+    /// loop {
+    ///     let page = app.voided_purchases().list(&query).await?;
+    ///     for voided in &page.voided_purchases {
+    ///         match voided.voided_quantity {
+    ///             // That many items of the order `voided.order_id` were
+    ///             // refunded. Take them back once, and record that in the
+    ///             // same transaction: taking them back again on a later
+    ///             // run would take too many. An order can have several
+    ///             // such refunds, so its ID alone does not tell whether
+    ///             // an entry was handled before.
+    ///             Some(_quantity) => {}
+    ///             // The order is void as a whole: take back what is left
+    ///             // of what it gave the user.
+    ///             None => {}
+    ///         }
+    ///     }
+    ///     match page.next_page_token() {
+    ///         Some(token) => query = query.page_token(token),
+    ///         None => break,
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// At the time of writing Google allows 6000 calls of this method a day,
+    /// and 30 in any 30 seconds.
+    pub async fn list(
+        self,
+        query: &VoidedPurchasesQuery,
+    ) -> Result<VoidedPurchasesListResponse, Error> {
+        let mut url = self.app.url(&["purchases", "voidedpurchases"])?;
+        let parameters = query.parameters();
+        add_query(
+            &mut url,
+            parameters
+                .iter()
+                .map(|(name, value)| (*name, value.as_str())),
+        );
+        self.app.get(url, None).await
+    }
+}
+
+/// Which voided purchases [`VoidedPurchases::list`] asks for: the parameters
+/// of `purchases.voidedpurchases.list`.
+///
+/// A query that sets nothing asks for the one-time product purchases voided
+/// in the last 30 days.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VoidedPurchasesQuery {
+    start_time: Option<Timestamp>,
+    end_time: Option<Timestamp>,
+    max_results: Option<u32>,
+    start_index: Option<u32>,
+    page_token: Option<String>,
+    subscriptions: bool,
+    quantity_based_partial_refunds: bool,
+}
+
+impl VoidedPurchasesQuery {
+    /// A query that sets nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Leaves out what was voided before `time`. Google Play goes back 30
+    /// days at most, and that far without this.
+    ///
+    /// The time that counts, here and for [`end_time`](Self::end_time), is
+    /// the one at which Google Play recorded the purchase as voided, which
+    /// need not be its [`voided_time`](crate::purchases::VoidedPurchase::voided_time).
+    /// Both times go out in whole milliseconds, rounded down, so a start
+    /// time that falls between two of them lets in the millisecond it falls
+    /// in. Both are ignored when a page token is set.
+    pub fn start_time(mut self, time: Timestamp) -> Self {
+        self.start_time = Some(time);
+        self
+    }
+
+    /// Leaves out what was voided after `time`, which cannot lie in the
+    /// future. Without this the list runs up to now.
+    pub fn end_time(mut self, time: Timestamp) -> Self {
+        self.end_time = Some(time);
+        self
+    }
+
+    /// Asks for at most `count` purchases a page. Google Play allows up to
+    /// 1000, which is also what a page holds without this.
+    pub fn max_results(mut self, count: u32) -> Self {
+        self.max_results = Some(count);
+        self
+    }
+
+    /// Asks for the purchases from the given index on, for the indexed
+    /// paging of Google's reference. The pages of this list are reached with
+    /// [`page_token`](Self::page_token).
+    pub fn start_index(mut self, index: u32) -> Self {
+        self.start_index = Some(index);
+        self
+    }
+
+    /// Asks for the page a token leads to: the
+    /// [`next_page_token`](VoidedPurchasesListResponse::next_page_token) of
+    /// the page before it.
+    pub fn page_token(mut self, token: impl Into<String>) -> Self {
+        self.page_token = Some(token.into());
+        self
+    }
+
+    /// Asks for voided subscription purchases as well. Without this only
+    /// voided one-time product purchases are listed.
+    ///
+    /// Tell the entries apart by their order ID then: each renewal of a
+    /// subscription has an order of its own, and all of them share the
+    /// purchase token of the subscription.
+    pub fn with_subscriptions(mut self) -> Self {
+        self.subscriptions = true;
+        self
+    }
+
+    /// Asks for refunds of part of a multi-quantity purchase as well. Their
+    /// entries say how many items were refunded in
+    /// [`voided_quantity`](crate::purchases::VoidedPurchase::voided_quantity).
+    /// An entry without a quantity says that the purchase is void as a
+    /// whole, also when entries before it took parts of it.
+    pub fn with_quantity_based_partial_refunds(mut self) -> Self {
+        self.quantity_based_partial_refunds = true;
+        self
+    }
+
+    /// The parameters that are set, under the names the API gives them.
+    fn parameters(&self) -> Vec<(&'static str, String)> {
+        // Rounded down, as the times of a response are written.
+        let millis = |time: Timestamp| time.as_nanosecond().div_euclid(1_000_000).to_string();
+        let mut parameters = Vec::new();
+        if let Some(time) = self.start_time {
+            parameters.push(("startTime", millis(time)));
+        }
+        if let Some(time) = self.end_time {
+            parameters.push(("endTime", millis(time)));
+        }
+        if let Some(count) = self.max_results {
+            parameters.push(("maxResults", count.to_string()));
+        }
+        if let Some(index) = self.start_index {
+            parameters.push(("startIndex", index.to_string()));
+        }
+        if let Some(token) = &self.page_token {
+            parameters.push(("token", token.clone()));
+        }
+        if self.subscriptions {
+            parameters.push(("type", "1".to_owned()));
+        }
+        if self.quantity_based_partial_refunds {
+            parameters.push(("includeQuantityBasedPartialRefund", "true".to_owned()));
+        }
+        parameters
+    }
+}
+
+/// The orders of an app. Made by [`App::orders`].
+#[derive(Debug, Clone, Copy)]
+pub struct Orders<'a> {
+    app: App<'a>,
+}
+
+impl Orders<'_> {
+    /// Fetches an order (`orders.get`).
+    pub async fn get(self, order_id: &str) -> Result<Order, Error> {
+        Argument::OrderId.check(order_id)?;
+        let url = self.app.url(&["orders", order_id])?;
+        self.app.get(url, None).await
+    }
+
+    /// Fetches several orders in one request (`orders.batchGet`).
+    ///
+    /// Google Play takes from 1 to 1000 order IDs, all of them different. It
+    /// fails the whole request if one of them is not found or belongs to
+    /// another app.
+    pub async fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Result<Vec<Order>, Error> {
+        if order_ids.is_empty() {
+            return Err(Error::InvalidArgument("no order ID was given"));
+        }
+        if order_ids.iter().any(|id| id.as_ref().is_empty()) {
+            return Err(Error::InvalidArgument("the order ID is empty"));
+        }
+        let mut url = self.app.url(&["orders:batchGet"])?;
+        add_query(
+            &mut url,
+            order_ids.iter().map(|id| ("orderIds", id.as_ref())),
+        );
+        let response: BatchGetOrdersResponse = self.app.get(url, None).await?;
+        Ok(response.orders)
+    }
+
+    /// Refunds an order (`orders.refund`).
+    ///
+    /// The user keeps what was bought. To take that back as well, use
+    /// [`refund_and_revoke`](Self::refund_and_revoke). Google Play does not
+    /// refund an order that is more than three years old.
+    pub async fn refund(self, order_id: &str) -> Result<(), Error> {
+        self.refund_with(order_id, false).await
+    }
+
+    /// Refunds an order and revokes what was bought (`orders.refund` with
+    /// `revoke`).
+    ///
+    /// The user loses the subscription or the product at once, and a
+    /// subscription takes no further payments. A product the app has
+    /// already consumed is for the app to take back.
+    pub async fn refund_and_revoke(self, order_id: &str) -> Result<(), Error> {
+        self.refund_with(order_id, true).await
+    }
+
+    async fn refund_with(self, order_id: &str, revoke: bool) -> Result<(), Error> {
+        Argument::OrderId.check(order_id)?;
+        let action = format!("{order_id}:refund");
+        let mut url = self.app.url(&["orders", &action])?;
+        if revoke {
+            add_query(&mut url, [("revoke", "true")]);
+        }
+        // The method takes no request body.
+        self.app.post(url, None, None).await
     }
 }

@@ -3,8 +3,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::members;
 use crate::BoxError;
-use crate::purchases::members;
 
 /// What stands in an error for a purchase token the server echoed.
 const PURCHASE_TOKEN: &str = "[purchase token]";
@@ -80,9 +80,9 @@ impl Error {
 /// token, or the access token. So the error tells only where reading stopped:
 /// the member, the line and the column. The member is named by the keys that
 /// lead to it, and those come from the body too. A key that is not a member
-/// name of the purchase resources is shown as `?`, and a token is blotted out
-/// of the names like out of any other text, since nothing keeps a token from
-/// reading like a member name.
+/// name of the responses this crate reads is shown as `?`, and a token is
+/// blotted out of the names like out of any other text, since nothing keeps
+/// a token from reading like a member name.
 pub(crate) fn decode<T: DeserializeOwned>(
     body: &[u8],
     blotter: &mut Blotter<'_>,
@@ -121,7 +121,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
 
 /// Writes the way to a member of a response, such as
 /// `lineItems[1].expiryTime`, with `?` for every key that is not a member
-/// name of the purchase resources.
+/// name of the responses this crate reads.
 fn member_path(path: &serde_path_to_error::Path) -> String {
     use serde_path_to_error::Segment;
 

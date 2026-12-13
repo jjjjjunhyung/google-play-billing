@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `client`: `Subscriptions::cancel` and `Subscriptions::revoke` end a
+  subscription purchase, with the `CancellationContext` and
+  `RevocationContext` of the `purchases` module saying how.
+- `client`: `App::voided_purchases` lists the purchases that were voided, as
+  a `VoidedPurchasesListResponse` of the `purchases` module. A
+  `VoidedPurchasesQuery` narrows the list and pages through it.
+- `client`: `App::orders` fetches one order or a batch of them, and refunds
+  an order, with or without revoking what was bought.
+- `orders` module: the order resource of the Google Play Developer API
+  (revision 20261210).
+
+### Changed
+
+- `client`: a method that changes something, such as an acknowledgement, is
+  reported as done once Google Play answers with a success status. It used
+  to fail when the body that came with the status broke off, though the body
+  holds nothing the method needs.
+
 ## [0.1.1] - 2026-12-13
 
 ### Changed

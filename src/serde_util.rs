@@ -81,6 +81,33 @@ pub(crate) mod millis {
     }
 }
 
+/// A point in time carried as milliseconds since the Unix epoch, in a field
+/// Google may leave out.
+pub(crate) mod option_millis {
+    use jiff::Timestamp;
+    use serde::de::Deserializer;
+    use serde::ser::Serializer;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Millis(#[serde(with = "super::millis")] Timestamp);
+
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Option::<Millis>::deserialize(deserializer)?.map(|millis| millis.0))
+    }
+
+    pub(crate) fn serialize<S>(time: &Option<Timestamp>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        time.map(Millis).serialize(serializer)
+    }
+}
+
 /// Writes a point in time the way Google does: RFC 3339 in UTC, with no
 /// fractional digits or with three, six or nine of them.
 pub(crate) fn google_datetime<S>(
@@ -238,6 +265,32 @@ pub(crate) mod int64_string {
         S: Serializer,
     {
         serializer.collect_str(value)
+    }
+}
+
+/// A 64-bit integer Google writes as a decimal string, in a field it may
+/// leave out.
+pub(crate) mod option_int64_string {
+    use serde::de::Deserializer;
+    use serde::ser::Serializer;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Int64(#[serde(with = "super::int64_string")] i64);
+
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Option::<Int64>::deserialize(deserializer)?.map(|value| value.0))
+    }
+
+    pub(crate) fn serialize<S>(value: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        value.map(Int64).serialize(serializer)
     }
 }
 

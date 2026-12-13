@@ -1,14 +1,21 @@
 //! The purchase resources, checked against Google's discovery document (the
 //! fixtures under `tests/fixtures`) and its subscription lifecycle guide.
+//!
+//! The checks against the discovery document cover the order resource too.
+//! What else there is to say about orders is in `tests/orders.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use google_play_billing::Timestamp;
+use google_play_billing::orders::{
+    OfferPhase, Order, OrderState, PartialRefundState, RefundReason, SalesChannel,
+};
 use google_play_billing::purchases::{
-    AcknowledgementState, CancelSurveyReason, ConsumptionState, FopType, Money,
-    OriginalOfferPhaseType, PriceChangeMode, PriceChangeState, PriceStepUpConsentState,
-    ProductPurchaseV2, PurchaseState, ReplacementMode, SubscriptionPurchaseV2, SubscriptionState,
-    TransitionState,
+    AcknowledgementState, CancelSurveyReason, CancellationContext, CancellationType,
+    ConsumptionState, FopType, Money, OriginalOfferPhaseType, PriceChangeMode, PriceChangeState,
+    PriceStepUpConsentState, ProductPurchaseV2, PurchaseState, ReplacementMode, RevocationContext,
+    SubscriptionPurchaseV2, SubscriptionState, TransitionState, VoidedPurchase,
+    VoidedPurchasesListResponse, VoidedReason, VoidedSource,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -40,13 +47,35 @@ fn differences(expected: &Value, actual: &Value, path: &str, found: &mut Vec<Str
 /// Parses a fixture in which every field of the schema is set and checks that
 /// serializing the result gives the fixture back.
 fn assert_models_every_field<T: DeserializeOwned + Serialize>(fixture: &str) {
-    let expected: Value = serde_json::from_str(fixture).unwrap();
-    let parsed: T = serde_json::from_str(fixture).expect("the fixture should parse");
+    assert_models_every_field_of::<T>(serde_json::from_str(fixture).unwrap());
+}
+
+/// The same for a part of a fixture.
+fn assert_models_every_field_of<T: DeserializeOwned + Serialize>(expected: Value) {
+    let parsed: T = serde_json::from_value(expected.clone()).expect("the fixture should parse");
     let actual = serde_json::to_value(&parsed).unwrap();
 
     let mut found = Vec::new();
     differences(&expected, &actual, "$", &mut found);
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The member `name` of a fixture.
+fn member(fixture: &str, name: &str) -> Value {
+    let fixture: Value = serde_json::from_str(fixture).unwrap();
+    fixture
+        .get(name)
+        .unwrap_or_else(|| panic!("the fixture has no member {name}"))
+        .clone()
+}
+
+/// The order of the `orders.batchGet` fixture.
+fn full_order() -> Value {
+    member(
+        include_str!("fixtures/batch_get_orders_response.full.json"),
+        "orders",
+    )[0]
+    .clone()
 }
 
 #[test]
@@ -60,6 +89,30 @@ fn models_every_field_of_subscription_purchase_v2() {
 fn models_every_field_of_product_purchase_v2() {
     assert_models_every_field::<ProductPurchaseV2>(include_str!(
         "fixtures/product_purchase_v2.full.json"
+    ));
+}
+
+#[test]
+fn models_every_field_of_voided_purchases_list_response() {
+    assert_models_every_field::<VoidedPurchasesListResponse>(include_str!(
+        "fixtures/voided_purchases_list_response.full.json"
+    ));
+}
+
+#[test]
+fn models_every_field_of_order() {
+    assert_models_every_field_of::<Order>(full_order());
+}
+
+#[test]
+fn models_every_field_of_the_contexts_of_a_cancellation_and_a_revocation() {
+    assert_models_every_field_of::<CancellationContext>(member(
+        include_str!("fixtures/cancel_subscription_purchase_request.full.json"),
+        "cancellationContext",
+    ));
+    assert_models_every_field_of::<RevocationContext>(member(
+        include_str!("fixtures/revoke_subscription_purchase_request.full.json"),
+        "revocationContext",
     ));
 }
 
@@ -103,6 +156,13 @@ fn names_every_constant_of_every_enum_field() {
     check!("PurchaseStateContext.purchaseState" => PurchaseState);
     check!("ProductOfferDetails.consumptionState" => ConsumptionState);
     check!("TestPurchaseContext.fopType" => FopType);
+    check!("CancellationContext.cancellationType" => CancellationType);
+    check!("Order.state" => OrderState);
+    check!("Order.salesChannel" => SalesChannel);
+    check!("RefundEvent.refundReason" => RefundReason);
+    check!("PartialRefundEvent.state" => PartialRefundState);
+    check!("SubscriptionDetails.offerPhase" => OfferPhase);
+    check!("ProrationPeriodDetails.originalOfferPhase" => OfferPhase);
 
     assert!(
         unchecked.is_empty(),
@@ -178,6 +238,42 @@ fn reads_the_enum_fields_of_a_response_into_named_variants() {
     assert_eq!(
         product.test_purchase_context.as_ref().unwrap().fop_type,
         FopType::Test
+    );
+
+    let order: Order = serde_json::from_value(full_order()).unwrap();
+    let history = order.order_history.as_ref().unwrap();
+    let details = order.line_items[0].subscription_details.as_ref().unwrap();
+    let funded_phase = details.offer_phase_details.as_ref().unwrap();
+
+    assert_eq!(order.state, OrderState::Pending);
+    assert_eq!(order.sales_channel, SalesChannel::InApp);
+    assert_eq!(
+        history.refund_event.as_ref().unwrap().refund_reason,
+        RefundReason::Other
+    );
+    assert_eq!(
+        history.partial_refund_events[0].state,
+        PartialRefundState::Pending
+    );
+    assert_eq!(details.offer_phase, OfferPhase::Base);
+    assert_eq!(
+        funded_phase
+            .proration_period_details
+            .as_ref()
+            .unwrap()
+            .original_offer_phase,
+        OfferPhase::Base
+    );
+
+    let context: CancellationContext = serde_json::from_value(member(
+        include_str!("fixtures/cancel_subscription_purchase_request.full.json"),
+        "cancellationContext",
+    ))
+    .unwrap();
+
+    assert_eq!(
+        context.cancellation_type,
+        CancellationType::UserRequestedStopRenewals
     );
 }
 
@@ -525,4 +621,198 @@ fn pending_or_acknowledged_product_needs_no_acknowledgement() {
     assert!(!acknowledged.needs_acknowledgement());
     assert_eq!(stateless.purchase_state(), PurchaseState::Unspecified);
     assert!(!stateless.needs_acknowledgement());
+}
+
+fn voided_purchases(json: Value) -> VoidedPurchasesListResponse {
+    serde_json::from_value(json).expect("the list should parse")
+}
+
+#[test]
+fn parses_a_page_of_voided_purchases() {
+    // The first entry writes its two codes as strings, as the sample in
+    // Google's guide to the Voided Purchases API does.
+    let page = voided_purchases(json!({
+        "tokenPagination": { "nextPageToken": "next-page" },
+        "voidedPurchases": [
+            {
+                "kind": "androidpublisher#voidedPurchase",
+                "purchaseToken": "some-purchase-token",
+                "purchaseTimeMillis": "1468825200000",
+                "voidedTimeMillis": "1469430000000",
+                "orderId": "some-order-id",
+                "voidedSource": "0",
+                "voidedReason": "4"
+            },
+            {
+                "purchaseToken": "subscription-token",
+                "orderId": "GPA.3333-4137-0319-36762..2",
+                "voidedSource": 2,
+                "voidedReason": 7,
+                "voidedQuantity": 1
+            }
+        ]
+    }));
+
+    assert_eq!(page.next_page_token(), Some("next-page"));
+    let [by_user, by_google] = &page.voided_purchases[..] else {
+        panic!("two voided purchases should parse");
+    };
+    assert_eq!(
+        by_user.purchase_token.as_deref(),
+        Some("some-purchase-token")
+    );
+    assert_eq!(by_user.order_id.as_deref(), Some("some-order-id"));
+    assert_eq!(
+        by_user.purchase_time,
+        Some(Timestamp::from_millisecond(1_468_825_200_000).unwrap())
+    );
+    assert_eq!(
+        by_user.voided_time,
+        Some(Timestamp::from_millisecond(1_469_430_000_000).unwrap())
+    );
+    assert_eq!(by_user.voided_source, VoidedSource::User);
+    assert_eq!(by_user.voided_reason, VoidedReason::AccidentalPurchase);
+    assert_eq!(by_user.voided_quantity, None);
+    assert_eq!(by_google.voided_source, VoidedSource::Google);
+    assert_eq!(by_google.voided_reason, VoidedReason::Chargeback);
+    assert_eq!(by_google.voided_quantity, Some(1));
+    assert_eq!(by_google.purchase_time, None);
+}
+
+#[test]
+fn page_without_a_next_page_token_is_the_last() {
+    assert_eq!(voided_purchases(json!({})).next_page_token(), None);
+    assert_eq!(
+        voided_purchases(json!({ "tokenPagination": { "previousPageToken": "previous-page" } }))
+            .next_page_token(),
+        None
+    );
+}
+
+#[test]
+fn voided_purchase_names_every_code_google_lists() {
+    // The discovery document lists these in prose, not as an enum, so the
+    // generated fixtures do not cover them.
+    let reasons = [
+        (0, VoidedReason::Other, "Other"),
+        (1, VoidedReason::Remorse, "Remorse"),
+        (2, VoidedReason::NotReceived, "Not_received"),
+        (3, VoidedReason::Defective, "Defective"),
+        (4, VoidedReason::AccidentalPurchase, "Accidental_purchase"),
+        (5, VoidedReason::Fraud, "Fraud"),
+        (6, VoidedReason::FriendlyFraud, "Friendly_fraud"),
+        (7, VoidedReason::Chargeback, "Chargeback"),
+        (
+            8,
+            VoidedReason::UnacknowledgedPurchase,
+            "Unacknowledged_purchase",
+        ),
+    ];
+    let sources = [
+        (0, VoidedSource::User, "User"),
+        (1, VoidedSource::Developer, "Developer"),
+        (2, VoidedSource::Google, "Google"),
+    ];
+
+    for (code, reason, name) in reasons {
+        assert_eq!(VoidedReason::from(code), reason);
+        assert_eq!(reason.name(), Some(name));
+    }
+    for (code, source, name) in sources {
+        assert_eq!(VoidedSource::from(code), source);
+        assert_eq!(source.name(), Some(name));
+    }
+}
+
+#[test]
+fn voided_purchase_keeps_a_code_it_does_not_know() {
+    let voided: VoidedPurchase =
+        serde_json::from_value(json!({ "voidedReason": 99, "voidedSource": 3 })).unwrap();
+
+    assert!(matches!(voided.voided_reason, VoidedReason::Unknown(_)));
+    assert_eq!(voided.voided_reason.code(), 99);
+    assert!(matches!(voided.voided_source, VoidedSource::Unknown(_)));
+    assert_eq!(voided.voided_source.code(), 3);
+    assert_eq!(
+        serde_json::to_value(&voided).unwrap(),
+        json!({ "voidedReason": 99, "voidedSource": 3 })
+    );
+}
+
+#[test]
+fn voided_purchase_reads_absent_codes_as_zero() {
+    let voided: VoidedPurchase = serde_json::from_value(json!({})).unwrap();
+
+    assert_eq!(voided, VoidedPurchase::default());
+    assert_eq!(voided.voided_source, VoidedSource::User);
+    assert_eq!(voided.voided_reason, VoidedReason::Other);
+    assert_eq!(voided.purchase_time, None);
+    assert_eq!(serde_json::to_value(&voided).unwrap(), json!({}));
+}
+
+#[test]
+fn voided_purchase_reads_a_time_as_string_or_number_and_writes_a_string() {
+    let voided: VoidedPurchase = serde_json::from_value(json!({
+        "purchaseTimeMillis": 1500,
+        "voidedTimeMillis": "2500"
+    }))
+    .unwrap();
+    let without: VoidedPurchase =
+        serde_json::from_value(json!({ "purchaseTimeMillis": null })).unwrap();
+
+    assert_eq!(
+        voided.purchase_time,
+        Some(Timestamp::from_millisecond(1_500).unwrap())
+    );
+    assert_eq!(
+        voided.voided_time,
+        Some(Timestamp::from_millisecond(2_500).unwrap())
+    );
+    assert_eq!(
+        serde_json::to_value(&voided).unwrap(),
+        json!({ "purchaseTimeMillis": "1500", "voidedTimeMillis": "2500" })
+    );
+    assert_eq!(without.purchase_time, None);
+}
+
+#[test]
+fn cancellation_context_is_written_the_way_the_api_takes_it() {
+    let by_user = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    let by_developer = CancellationContext::new(CancellationType::DeveloperRequestedStopPayments)
+        .with_etag("etag-1");
+
+    assert_eq!(
+        serde_json::to_value(&by_user).unwrap(),
+        json!({ "cancellationType": "USER_REQUESTED_STOP_RENEWALS" })
+    );
+    assert_eq!(
+        serde_json::to_value(&by_developer).unwrap(),
+        json!({ "cancellationType": "DEVELOPER_REQUESTED_STOP_PAYMENTS", "etag": "etag-1" })
+    );
+}
+
+#[test]
+fn revocation_context_names_one_kind_of_refund() {
+    let cases = [
+        (
+            RevocationContext::full_refund(),
+            json!({ "fullRefund": {} }),
+        ),
+        (
+            RevocationContext::prorated_refund(),
+            json!({ "proratedRefund": {} }),
+        ),
+        (
+            RevocationContext::item_based_refund("addon_01"),
+            json!({ "itemBasedRefund": { "productId": "addon_01" } }),
+        ),
+        (
+            RevocationContext::full_refund().with_etag("etag-1"),
+            json!({ "fullRefund": {}, "etag": "etag-1" }),
+        ),
+    ];
+
+    for (context, expected) in cases {
+        assert_eq!(serde_json::to_value(&context).unwrap(), expected);
+    }
 }

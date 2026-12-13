@@ -1,9 +1,11 @@
 //! The purchase resources of the Google Play Developer API.
 //!
 //! [`SubscriptionPurchaseV2`] and [`ProductPurchaseV2`] are what Google Play
-//! answers when asked about a purchase token. They need no network access:
-//! parse a response body with `serde_json`, or let the client of this crate
-//! fetch and parse it.
+//! answers when asked about a purchase token, and
+//! [`VoidedPurchasesListResponse`] when asked which purchases were voided.
+//! [`CancellationContext`] and [`RevocationContext`] are what it is told to
+//! end a subscription. They need no network access: parse a response body
+//! with `serde_json`, or let the client of this crate fetch and parse it.
 //!
 //! The types mirror revision `20261210` of the API. Each keeps the name of
 //! the schema it mirrors, so the Google reference applies to it directly.
@@ -12,7 +14,8 @@
 //!
 //! Google leaves out fields that are unset. A field it left out reads as
 //! `None`, as an empty list, as `false`, or as the `Unspecified` variant of
-//! its enum.
+//! its enum. The two codes of a [`VoidedPurchase`] have no such variant and
+//! read as code 0.
 //!
 //! # Fields this crate does not know
 //!
@@ -32,19 +35,24 @@
 //!
 //! A purchase holds values that identify it or its buyer: the linked and
 //! expired purchase tokens, the account and profile IDs, and for a purchase
-//! made with Subscribe with Google the buyer's name and email address. The
-//! `Debug` output of a purchase contains them, so keep it out of your logs.
+//! made with Subscribe with Google the buyer's name and email address. A
+//! voided purchase holds its purchase token. The `Debug` output of either
+//! contains them, so keep it out of your logs.
 
 mod common;
-#[cfg(feature = "client")]
-pub(crate) mod members;
 mod product;
+mod requests;
 mod subscription;
+mod voided;
 
 pub use common::{AcknowledgementState, Money};
 pub use product::{
     ConsumptionState, FopType, PreorderOfferDetails, ProductLineItem, ProductOfferDetails,
     ProductPurchaseV2, PurchaseState, PurchaseStateContext, RentOfferDetails, TestPurchaseContext,
+};
+pub use requests::{
+    CancellationContext, CancellationType, RevocationContext, RevocationContextFullRefund,
+    RevocationContextItemBasedRefund, RevocationContextProratedRefund,
 };
 pub use subscription::{
     AutoRenewingPlan, BasePriceOfferPhase, CancelSurveyReason, CancelSurveyResult,
@@ -59,4 +67,8 @@ pub use subscription::{
     SubscribeWithGoogleInfo, SubscriptionItemPriceChangeDetails, SubscriptionPurchaseLineItem,
     SubscriptionPurchaseV2, SubscriptionState, SystemInitiatedCancellation, TestPurchase,
     TransitionInfo, TransitionState, UserInitiatedCancellation, VanityCode,
+};
+pub use voided::{
+    PageInfo, TokenPagination, VoidedPurchase, VoidedPurchasesListResponse, VoidedReason,
+    VoidedSource,
 };

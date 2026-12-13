@@ -1,6 +1,6 @@
-//! The member names of the purchase resources.
+//! The member names of the responses the client reads.
 
-/// Every member name of the resources this module mirrors, in sorted order.
+/// Every member name of the responses the client reads, in sorted order.
 ///
 /// When the client cannot read a response it names the member it stopped at.
 /// A key of the response is repeated there only if it is one of these names,
@@ -12,20 +12,29 @@ const NAMES: &[&str] = &[
     "autoRenewEnabled",
     "autoRenewingPlan",
     "autoResumeTime",
+    "baseDetails",
     "basePlanId",
     "basePrice",
+    "buyerAddress",
+    "buyerCountry",
+    "buyerPostcode",
+    "buyerState",
     "cancelSurveyResult",
     "cancelTime",
     "canceledStateContext",
+    "cancellationEvent",
     "consentDeadlineTime",
     "consumptionState",
+    "createTime",
     "currencyCode",
     "deferredItemRemoval",
     "deferredItemReplacement",
     "developerInitiatedCancellation",
+    "developerRevenueInBuyerCurrency",
     "developerTargetedOffers",
     "emailAddress",
     "etag",
+    "eventTime",
     "expectedNewPriceChargeTime",
     "expectedTransitionTime",
     "expiredExternalAccountIdentifiers",
@@ -36,81 +45,128 @@ const NAMES: &[&str] = &[
     "familyName",
     "fopType",
     "freeTrial",
+    "freeTrialDetails",
     "givenName",
     "inGracePeriodStateContext",
     "initialCommittedPaymentsCount",
     "installmentDetails",
     "introductoryPrice",
+    "introductoryPriceDetails",
     "itemReplacement",
     "kind",
+    "lastEventTime",
     "latestSuccessfulOrderId",
     "lineItems",
     "linkedPurchaseToken",
+    "listingPrice",
     "nanos",
     "newPrice",
+    "nextPageToken",
     "obfuscatedExternalAccountId",
     "obfuscatedExternalProfileId",
     "offerDetails",
     "offerId",
     "offerPhase",
+    "offerPhaseDetails",
     "offerTags",
     "offerToken",
     "onHoldStateContext",
     "oneTimeCode",
+    "oneTimePurchaseDetails",
+    "orderDetails",
+    "orderHistory",
     "orderId",
+    "orders",
+    "originalOfferPhase",
     "originalOfferPhaseType",
     "outOfAppPurchaseContext",
+    "pageInfo",
+    "paidAppDetails",
+    "partialRefundEvents",
     "pausedStateContext",
     "pendingCancellation",
     "pendingOrderId",
     "planTransitionDetails",
+    "pointsCouponValue",
+    "pointsDetails",
+    "pointsDiscountRateMicros",
+    "pointsOfferId",
+    "pointsSpent",
+    "preorderDetails",
     "preorderOfferDetails",
     "preorderReleaseTime",
     "prepaidPlan",
+    "previousPageToken",
     "price",
     "priceChangeDetails",
     "priceChangeMode",
     "priceChangeState",
     "priceStepUpConsentDetails",
+    "processTime",
+    "processedEvent",
     "productId",
     "productLineItem",
     "productOfferDetails",
+    "productTitle",
     "profileId",
     "profileName",
     "promotionCode",
     "prorationPeriod",
+    "prorationPeriodDetails",
     "purchaseCompletionTime",
     "purchaseOptionId",
     "purchaseState",
     "purchaseStateContext",
+    "purchaseTimeMillis",
+    "purchaseToken",
     "quantity",
     "reason",
     "reasonUserInput",
     "recurringPrice",
+    "refundDetails",
+    "refundEvent",
+    "refundReason",
     "refundableQuantity",
     "regionCode",
     "remainingCommittedPaymentsCount",
     "renewalDeclined",
     "rentOfferDetails",
+    "rentalDetails",
     "replacementCancellation",
     "replacementMode",
+    "resultPerPage",
+    "salesChannel",
+    "servicePeriodEndTime",
+    "servicePeriodStartTime",
     "signupPromotion",
+    "startIndex",
     "startTime",
     "state",
     "subscribeWithGoogleInfo",
+    "subscriptionDetails",
     "subscriptionState",
     "subsequentCommittedPaymentsCount",
     "systemInitiatedCancellation",
+    "tax",
+    "taxInclusive",
     "testPurchase",
     "testPurchaseContext",
+    "tokenPagination",
+    "total",
+    "totalResults",
     "transitionInfo",
     "transitionState",
     "units",
     "userInitiatedCancellation",
     "vanityCode",
+    "voidedPurchases",
+    "voidedQuantity",
+    "voidedReason",
+    "voidedSource",
+    "voidedTimeMillis",
 ];
 
-/// Whether `name` is a member name of one of the purchase resources.
+/// Whether `name` is a member name of one of the responses.
 pub(crate) fn is_known(name: &str) -> bool {
     NAMES.binary_search(&name).is_ok()
 }
@@ -136,13 +192,15 @@ mod tests {
         }
     }
 
-    /// The fixtures hold every member of the two resources, so the list has
-    /// to name the same members, no more and no fewer.
+    /// The fixtures hold every member of the responses, so the list has to
+    /// name the same members, no more and no fewer.
     #[test]
     fn names_the_members_of_the_fixtures() {
-        let fixtures: [Value; 2] = [
+        let fixtures: [Value; 4] = [
             include_str!("../../tests/fixtures/subscription_purchase_v2.full.json"),
             include_str!("../../tests/fixtures/product_purchase_v2.full.json"),
+            include_str!("../../tests/fixtures/voided_purchases_list_response.full.json"),
+            include_str!("../../tests/fixtures/batch_get_orders_response.full.json"),
         ]
         .map(|fixture| serde_json::from_str(fixture).unwrap());
         let mut in_the_fixtures = BTreeSet::new();
@@ -159,6 +217,8 @@ mod tests {
     fn knows_a_member_name_and_nothing_else() {
         assert!(is_known("lineItems"));
         assert!(is_known("expiryTime"));
+        assert!(is_known("voidedPurchases"));
+        assert!(is_known("orders"));
         assert!(!is_known("lineitems"));
         assert!(!is_known("Bearer ya29.something"));
         assert!(!is_known(""));

@@ -6,14 +6,21 @@ use std::error::Error as _;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 
-use google_play_billing::client::{Client, Error, StaticToken, TokenFuture, TokenSource};
-use google_play_billing::purchases::{PurchaseState, SubscriptionState};
-use serde_json::json;
+use google_play_billing::client::{
+    Client, Error, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
+};
+use google_play_billing::orders::OrderState;
+use google_play_billing::purchases::{
+    CancellationContext, CancellationType, PurchaseState, RevocationContext, SubscriptionState,
+    VoidedReason,
+};
+use serde_json::{Value, json};
 use wiremock::matchers::{any, body_json, header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const PACKAGE: &str = "com.some.thing";
 const PURCHASES: &str = "/androidpublisher/v3/applications/com.some.thing/purchases";
+const ORDERS: &str = "/androidpublisher/v3/applications/com.some.thing/orders";
 
 fn client_for(base_url: String) -> Client {
     client_with_access_token(base_url, "test-token")
@@ -187,6 +194,314 @@ async fn consumes_product_without_a_request_body() {
         .unwrap();
 }
 
+/// A mock server that expects one POST at `route` under the purchases of the
+/// app, with the JSON `body`.
+async fn server_expecting_post(route: &str, body: Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{PURCHASES}{route}")))
+        .and(header("authorization", "Bearer test-token"))
+        .and(header("content-type", "application/json"))
+        .and(body_json(body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn cancels_subscription() {
+    let server = server_expecting_post(
+        "/subscriptionsv2/tokens/PURCHASE_TOKEN:cancel",
+        json!({ "cancellationContext": { "cancellationType": "USER_REQUESTED_STOP_RENEWALS" } }),
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .cancel(
+            "PURCHASE_TOKEN",
+            &CancellationContext::new(CancellationType::UserRequestedStopRenewals),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn revokes_subscription() {
+    let cases = [
+        (
+            RevocationContext::full_refund(),
+            json!({ "revocationContext": { "fullRefund": {} } }),
+        ),
+        (
+            RevocationContext::prorated_refund().with_etag("etag-1"),
+            json!({ "revocationContext": { "proratedRefund": {}, "etag": "etag-1" } }),
+        ),
+        (
+            RevocationContext::item_based_refund("addon_01"),
+            json!({ "revocationContext": { "itemBasedRefund": { "productId": "addon_01" } } }),
+        ),
+    ];
+
+    for (context, body) in cases {
+        let server =
+            server_expecting_post("/subscriptionsv2/tokens/PURCHASE_TOKEN:revoke", body).await;
+        let client = client_for(server.uri());
+
+        client
+            .app(PACKAGE)
+            .subscriptions()
+            .revoke("PURCHASE_TOKEN", &context)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn sends_the_request_bodies_the_discovery_document_describes() {
+    // The fixtures hold every member of the two bodies.
+    let cancel: Value = serde_json::from_str(include_str!(
+        "fixtures/cancel_subscription_purchase_request.full.json"
+    ))
+    .unwrap();
+    let revoke: Value = serde_json::from_str(include_str!(
+        "fixtures/revoke_subscription_purchase_request.full.json"
+    ))
+    .unwrap();
+    let cancellation: CancellationContext =
+        serde_json::from_value(cancel["cancellationContext"].clone()).unwrap();
+    let revocation: RevocationContext =
+        serde_json::from_value(revoke["revocationContext"].clone()).unwrap();
+
+    let server =
+        server_expecting_post("/subscriptionsv2/tokens/PURCHASE_TOKEN:cancel", cancel).await;
+    client_for(server.uri())
+        .app(PACKAGE)
+        .subscriptions()
+        .cancel("PURCHASE_TOKEN", &cancellation)
+        .await
+        .unwrap();
+
+    let server =
+        server_expecting_post("/subscriptionsv2/tokens/PURCHASE_TOKEN:revoke", revoke).await;
+    client_for(server.uri())
+        .app(PACKAGE)
+        .subscriptions()
+        .revoke("PURCHASE_TOKEN", &revocation)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn lists_voided_purchases() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PURCHASES}/voidedpurchases")))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "tokenPagination": { "nextPageToken": "page/2+more" },
+            "voidedPurchases": [{
+                "kind": "androidpublisher#voidedPurchase",
+                "purchaseToken": "VOIDED_TOKEN",
+                "orderId": "GPA.1234-5678-9012-34567",
+                "voidedTimeMillis": "1469430000000",
+                "voidedSource": 0,
+                "voidedReason": 7
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let page = client
+        .app(PACKAGE)
+        .voided_purchases()
+        .list(&VoidedPurchasesQuery::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        page.voided_purchases[0].voided_reason,
+        VoidedReason::Chargeback
+    );
+    assert_eq!(page.next_page_token(), Some("page/2+more"));
+    // A query that sets nothing sends no parameter.
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.query(), None);
+}
+
+#[tokio::test]
+async fn names_the_parameters_of_a_voided_purchases_query_as_the_api_does() {
+    let server = server_answering(200, "{}").await;
+    let client = client_for(server.uri());
+    let query = VoidedPurchasesQuery::new()
+        .start_time("2026-06-01T00:00:00.5Z".parse().unwrap())
+        .end_time("2026-06-02T00:00:00Z".parse().unwrap())
+        .max_results(50)
+        .start_index(10)
+        .page_token("page/2+more")
+        .with_subscriptions()
+        .with_quantity_based_partial_refunds();
+
+    client
+        .app(PACKAGE)
+        .voided_purchases()
+        .list(&query)
+        .await
+        .unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].url.path(),
+        format!("{PURCHASES}/voidedpurchases")
+    );
+    assert_eq!(
+        requests[0].url.query(),
+        Some(
+            "startTime=1780272000500&endTime=1780358400000&maxResults=50&startIndex=10\
+             &token=page%2F2%2Bmore&type=1&includeQuantityBasedPartialRefund=true"
+        )
+    );
+}
+
+#[tokio::test]
+async fn fetches_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ORDERS}/GPA.1234-5678-9012-34567..0")))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "orderId": "GPA.1234-5678-9012-34567..0",
+            "purchaseToken": "PURCHASE_TOKEN",
+            "state": "PROCESSED"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let order = client
+        .app(PACKAGE)
+        .orders()
+        .get("GPA.1234-5678-9012-34567..0")
+        .await
+        .unwrap();
+
+    assert_eq!(order.state, OrderState::Processed);
+    assert_eq!(
+        order.order_id.as_deref(),
+        Some("GPA.1234-5678-9012-34567..0")
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.query(), None);
+}
+
+#[tokio::test]
+async fn fetches_orders_in_a_batch() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ORDERS}:batchGet")))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "orders": [
+                { "orderId": "GPA.1111", "state": "PROCESSED" },
+                { "orderId": "GPA.2222..0", "state": "REFUNDED" }
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let orders = client
+        .app(PACKAGE)
+        .orders()
+        .batch_get(&["GPA.1111", "GPA.2222..0"])
+        .await
+        .unwrap();
+
+    assert_eq!(orders.len(), 2);
+    assert_eq!(orders[0].order_id.as_deref(), Some("GPA.1111"));
+    assert_eq!(orders[1].state, OrderState::Refunded);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].url.query(),
+        Some("orderIds=GPA.1111&orderIds=GPA.2222..0")
+    );
+}
+
+#[tokio::test]
+async fn percent_encodes_the_order_ids_of_a_batch() {
+    let server = server_answering(200, "{}").await;
+    let client = client_for(server.uri());
+    let order_ids = vec!["A&B=C".to_owned(), "D E#F".to_owned()];
+
+    let orders = client
+        .app(PACKAGE)
+        .orders()
+        .batch_get(&order_ids)
+        .await
+        .unwrap();
+
+    assert!(orders.is_empty());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].url.query(),
+        Some("orderIds=A%26B%3DC&orderIds=D+E%23F")
+    );
+}
+
+/// A mock server that expects one refund of the order `GPA.1111`: a POST
+/// without a body, whose query is `query`.
+async fn server_expecting_refund(query: Option<&'static str>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{ORDERS}/GPA.1111:refund")))
+        .and(header("authorization", "Bearer test-token"))
+        .and(header("content-length", "0"))
+        .and(move |request: &Request| {
+            request.body.is_empty()
+                && !request.headers.contains_key("content-type")
+                && request.url.query() == query
+        })
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn refunds_order() {
+    let server = server_expecting_refund(None).await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .orders()
+        .refund("GPA.1111")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn refunds_and_revokes_order() {
+    let server = server_expecting_refund(Some("revoke=true")).await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .orders()
+        .refund_and_revoke("GPA.1111")
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn percent_encodes_what_it_puts_in_the_path() {
     let server = server_answering(200, "{}").await;
@@ -348,6 +663,50 @@ async fn decode_error_names_the_member_it_stopped_at() {
 }
 
 #[tokio::test]
+async fn decode_error_names_the_members_of_orders_and_voided_purchases() {
+    let server = server_answering(
+        200,
+        r#"{ "orders": [{ "orderId": "GPA.1111" }, { "createTime": "soon" }] }"#,
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .orders()
+        .batch_get(&["GPA.1111", "GPA.2222"])
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "the response is not what this crate expects at `orders[1].createTime` \
+         (line 1, column 62)"
+    );
+
+    let server = server_answering(
+        200,
+        r#"{ "voidedPurchases": [{ "voidedReason": "soon" }] }"#,
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .voided_purchases()
+        .list(&VoidedPurchasesQuery::new())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "the response is not what this crate expects at `voidedPurchases[0].voidedReason` \
+         (line 1, column 46)"
+    );
+}
+
+#[tokio::test]
 async fn decode_error_does_not_quote_the_body() {
     // The quote in the token shows that the token is kept out whatever a
     // parser would do to it when quoting.
@@ -484,6 +843,9 @@ async fn sends_nothing_for_an_empty_argument() {
     let server = server_answering(200, "{}").await;
     let client = client_for(server.uri());
     let app = client.app(PACKAGE);
+    let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    let revocation = RevocationContext::full_refund();
+    let no_order_ids: [&str; 0] = [];
 
     let errors = [
         app.subscriptions().get("").await.unwrap_err(),
@@ -495,10 +857,30 @@ async fn sends_nothing_for_an_empty_argument() {
             .acknowledge("monthly001", "")
             .await
             .unwrap_err(),
+        app.subscriptions()
+            .cancel("", &cancellation)
+            .await
+            .unwrap_err(),
+        app.subscriptions()
+            .revoke("", &revocation)
+            .await
+            .unwrap_err(),
         app.products().get("").await.unwrap_err(),
         app.products().acknowledge("", "TOKEN").await.unwrap_err(),
         app.products().consume("sword_001", "").await.unwrap_err(),
+        app.orders().get("").await.unwrap_err(),
+        app.orders().batch_get(&no_order_ids).await.unwrap_err(),
+        app.orders().batch_get(&["GPA.1111", ""]).await.unwrap_err(),
+        app.orders().refund("").await.unwrap_err(),
+        app.orders().refund_and_revoke("").await.unwrap_err(),
         client.app("").products().get("TOKEN").await.unwrap_err(),
+        client.app("").orders().get("GPA.1111").await.unwrap_err(),
+        client
+            .app("")
+            .voided_purchases()
+            .list(&VoidedPurchasesQuery::new())
+            .await
+            .unwrap_err(),
     ];
 
     for error in errors {
@@ -820,6 +1202,76 @@ async fn error_of_an_acknowledgement_does_not_reveal_the_purchase_token() {
 }
 
 #[tokio::test]
+async fn error_of_a_cancellation_or_a_revocation_does_not_reveal_the_purchase_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": { "code": 400, "message": "The subscription S3CR3T_T0K3N cannot be changed." }
+        })))
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+
+    let errors = [
+        subscriptions
+            .cancel(
+                "S3CR3T_T0K3N",
+                &CancellationContext::new(CancellationType::DeveloperRequestedStopPayments),
+            )
+            .await
+            .unwrap_err(),
+        subscriptions
+            .revoke("S3CR3T_T0K3N", &RevocationContext::prorated_refund())
+            .await
+            .unwrap_err(),
+    ];
+
+    for error in errors {
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(
+            api.message,
+            "The subscription [purchase token] cannot be changed."
+        );
+        assert!(!all_text(&error).contains("S3CR3T_T0K3N"));
+    }
+}
+
+#[tokio::test]
+async fn error_of_an_order_request_keeps_what_the_server_said() {
+    // No purchase token goes out with the request, so there is none to blot
+    // out. The access token still is.
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": {
+                "code": 404,
+                "message": "Order GPA.1111 was not found for the holder of ya29.ACC3SS."
+            }
+        })))
+        .mount(&server)
+        .await;
+    let client = client_with_access_token(server.uri(), "ya29.ACC3SS");
+    let orders = client.app(PACKAGE).orders();
+
+    let errors = [
+        orders.get("GPA.1111").await.unwrap_err(),
+        orders.batch_get(&["GPA.1111"]).await.unwrap_err(),
+        orders.refund("GPA.1111").await.unwrap_err(),
+    ];
+
+    for error in errors {
+        let api = error.as_api_error().expect("an API error");
+        assert!(api.is_not_found());
+        assert_eq!(
+            api.message,
+            "Order GPA.1111 was not found for the holder of [access token]."
+        );
+        assert!(!all_text(&error).contains("ya29.ACC3SS"));
+    }
+}
+
+#[tokio::test]
 async fn does_not_follow_a_redirect() {
     let elsewhere = MockServer::start().await;
     Mock::given(any())
@@ -858,7 +1310,10 @@ fn server_answering_raw(response: &'static str) -> String {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = Vec::new();
         let mut chunk = [0; 1024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        // The body of the request is read as well: closing a connection
+        // that holds unread bytes resets it, and the response can be lost
+        // with it.
+        while !is_whole_request(&request) {
             match stream.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(read) => request.extend_from_slice(&chunk[..read]),
@@ -867,6 +1322,21 @@ fn server_answering_raw(response: &'static str) -> String {
         let _ = stream.write_all(response.as_bytes());
     });
     format!("http://{address}")
+}
+
+/// Whether `request` holds a whole HTTP/1.1 request: its head, and as many
+/// bytes after it as its `Content-Length` says.
+fn is_whole_request(request: &[u8]) -> bool {
+    let Some(head_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+    let body_length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    request.len() >= head_end + 4 + body_length
 }
 
 #[tokio::test]
@@ -909,10 +1379,54 @@ async fn reports_a_success_whose_body_breaks_off_as_a_transport_error() {
 }
 
 #[tokio::test]
+async fn takes_a_success_status_for_done_when_a_body_it_does_not_need_breaks_off() {
+    // These methods answer with nothing the caller needs. Once the status
+    // says that Google Play did what was asked, a body that breaks off must
+    // not come back as a failure, which a caller would take for "not done".
+    const BROKEN_OFF: &str = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{";
+    let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    let revocation = RevocationContext::full_refund();
+
+    let client = client_for(server_answering_raw(BROKEN_OFF));
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .cancel("PURCHASE_TOKEN", &cancellation)
+        .await
+        .unwrap();
+
+    let client = client_for(server_answering_raw(BROKEN_OFF));
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .revoke("PURCHASE_TOKEN", &revocation)
+        .await
+        .unwrap();
+
+    let client = client_for(server_answering_raw(BROKEN_OFF));
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .acknowledge("monthly001", "PURCHASE_TOKEN")
+        .await
+        .unwrap();
+
+    let client = client_for(server_answering_raw(BROKEN_OFF));
+    client
+        .app(PACKAGE)
+        .orders()
+        .refund("GPA.1111")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn sends_nothing_for_an_argument_that_would_change_the_path() {
     let server = server_answering(200, "{}").await;
     let client = client_for(server.uri());
     let app = client.app(PACKAGE);
+    let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    let revocation = RevocationContext::full_refund();
 
     // `Url` drops a `.` or `..` segment and strips tabs and newlines.
     for value in [
@@ -949,7 +1463,30 @@ async fn sends_nothing_for_an_argument_that_would_change_the_path() {
                 .consume("sword_001", value)
                 .await
                 .unwrap_err(),
+            app.subscriptions()
+                .cancel(value, &cancellation)
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .revoke(value, &revocation)
+                .await
+                .unwrap_err(),
+            app.orders().get(value).await.unwrap_err(),
+            app.orders().refund(value).await.unwrap_err(),
+            app.orders().refund_and_revoke(value).await.unwrap_err(),
             client.app(value).products().get("TOKEN").await.unwrap_err(),
+            client
+                .app(value)
+                .orders()
+                .get("GPA.1111")
+                .await
+                .unwrap_err(),
+            client
+                .app(value)
+                .voided_purchases()
+                .list(&VoidedPurchasesQuery::new())
+                .await
+                .unwrap_err(),
         ];
 
         for error in errors {
@@ -974,6 +1511,20 @@ fn client_and_its_requests_can_move_between_threads() {
     let consume = app.products().consume("sword_001", "TOKEN");
     assert_send(fetch);
     assert_send(consume);
+
+    let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    let revocation = RevocationContext::full_refund();
+    let query = VoidedPurchasesQuery::new();
+    let borrowed = ["GPA.1111"];
+    let owned = vec!["GPA.1111".to_owned()];
+    assert_send(app.subscriptions().cancel("TOKEN", &cancellation));
+    assert_send(app.subscriptions().revoke("TOKEN", &revocation));
+    assert_send(app.voided_purchases().list(&query));
+    assert_send(app.orders().get("GPA.1111"));
+    assert_send(app.orders().batch_get(&borrowed));
+    assert_send(app.orders().batch_get(&owned));
+    assert_send(app.orders().refund("GPA.1111"));
+    assert_send(app.orders().refund_and_revoke("GPA.1111"));
 }
 
 #[test]

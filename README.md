@@ -16,8 +16,8 @@ trademark of Google LLC.
 The crate is for backends that sell subscriptions or one-time products through
 Google Play. It covers the server side of Google Play Billing: purchase
 verification by purchase token (what other stores call receipt validation),
-acknowledgement and consumption, and the notifications that tell when a
-purchase changes.
+acknowledgement and consumption, cancellations and refunds, and the
+notifications that tell when a purchase changes.
 
 - **Real-time developer notifications.** Parses the Cloud Pub/Sub messages
   Google Play sends when a purchase changes, from a push or a pull
@@ -25,9 +25,14 @@ purchase changes.
 - **Purchase resources.** Typed subscription and one-time product purchases,
   with the checks a backend needs: does the purchase give access, does it
   still need to be acknowledged.
+- **Orders and voided purchases.** Typed orders, which say what was paid for
+  a purchase and what was refunded, and the list of the purchases that were
+  voided.
 - **Client.** Fetches a purchase from the Google Play Developer API by its
-  purchase token, and acknowledges or consumes it. Signs in with a service
-  account key or with Application Default Credentials.
+  purchase token, and acknowledges or consumes it. Cancels or revokes a
+  subscription, lists the voided purchases, and fetches or refunds an order.
+  Signs in with a service account key or with Application Default
+  Credentials.
 
 The other parts of the Google Play Developer API, such as publishing an app
 or managing its products, are out of scope.
@@ -102,9 +107,83 @@ async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchas
 Purchase tokens, refund tokens and the account and profile IDs identify a
 purchase or its buyer, and a purchase made with Subscribe with Google carries
 the buyer's name and email address. Keep them, and the `Debug` output of the
-notifications and purchases that contain them, out of your logs. The errors of
-the client leave out the request URL and the purchase token of the request for
-the same reason.
+notifications, purchases and orders that contain them, out of your logs. The
+errors of the client leave out the request URL and the purchase token of the
+request for the same reason.
+
+## Refunds and cancellations
+
+Google Play voids a purchase that was cancelled, charged back, or refunded
+and taken back from the user. The user should then lose what the purchase
+gave. A voided purchase notification says so when it happens, and the list of
+voided purchases shows what a missed notification left behind. The list holds
+an entry for 30 days, and a later call returns it again, so handle each entry
+once:
+
+```rust,no_run
+use google_play_billing::client::{Client, Error, VoidedPurchasesQuery};
+
+async fn take_back_voided_purchases(client: &Client) -> Result<(), Error> {
+    let app = client.app("com.example.app");
+    let mut query = VoidedPurchasesQuery::new()
+        .with_subscriptions()
+        .with_quantity_based_partial_refunds();
+    loop {
+        let page = app.voided_purchases().list(&query).await?;
+        for voided in &page.voided_purchases {
+            match voided.voided_quantity {
+                // That many items of the order `voided.order_id` were
+                // refunded. Take them back once, and record that in the
+                // same transaction: taking them back again on a later run
+                // would take too many. An order can have several such
+                // refunds, so its ID alone does not tell whether an entry
+                // was handled before.
+                Some(_quantity) => {}
+                // The order is void as a whole: take back what is left of
+                // what it gave the user.
+                None => {}
+            }
+        }
+        match page.next_page_token() {
+            Some(token) => query = query.page_token(token),
+            None => break,
+        }
+    }
+    Ok(())
+}
+```
+
+The client also ends a subscription and refunds an order. A refund that
+leaves the user what was bought voids nothing, and is not on the list above:
+
+```rust,no_run
+use google_play_billing::client::{Client, Error};
+use google_play_billing::purchases::{CancellationContext, CancellationType, RevocationContext};
+
+/// Stops the renewals. The user keeps the subscription until it expires.
+async fn cancel_for_the_user(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    let context = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    client
+        .app("com.example.app")
+        .subscriptions()
+        .cancel(purchase_token, &context)
+        .await
+}
+
+/// Ends the subscription now and refunds the time that was left.
+async fn revoke_with_a_prorated_refund(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    client
+        .app("com.example.app")
+        .subscriptions()
+        .revoke(purchase_token, &RevocationContext::prorated_refund())
+        .await
+}
+
+/// Refunds one order. The user keeps what was bought.
+async fn refund(client: &Client, order_id: &str) -> Result<(), Error> {
+    client.app("com.example.app").orders().refund(order_id).await
+}
+```
 
 ## Credentials
 
@@ -148,10 +227,10 @@ in this crate are `#[non_exhaustive]`, and a value the crate does not know
 parses to an `Unknown` variant instead of an error, so your endpoint keeps
 working until you upgrade.
 
-The purchase resources mirror revision `20261210` of the API. A test parses an
-instance with every field of that revision set, and another goes through every
-constant the revision lists, so a field or a constant the crate misses does
-not go unnoticed.
+The purchase and order resources mirror revision `20261210` of the API. A test
+parses an instance with every field of that revision set, and another goes
+through every constant the revision lists, so a field or a constant the crate
+misses does not go unnoticed.
 
 ## Status
 

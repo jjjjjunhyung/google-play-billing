@@ -7,6 +7,11 @@
     "CANCEL_SURVEY_REASON_FOUND_BETTER_APP",
     "CANCEL_SURVEY_REASON_OTHERS"
   ],
+  "CancellationContext.cancellationType": [
+    "CANCELLATION_TYPE_UNSPECIFIED",
+    "USER_REQUESTED_STOP_RENEWALS",
+    "DEVELOPER_REQUESTED_STOP_PAYMENTS"
+  ],
   "ItemReplacement.replacementMode": [
     "REPLACEMENT_MODE_UNSPECIFIED",
     "WITH_TIME_PRORATION",
@@ -15,6 +20,28 @@
     "CHARGE_FULL_PRICE",
     "DEFERRED",
     "KEEP_EXISTING"
+  ],
+  "Order.salesChannel": [
+    "SALES_CHANNEL_UNSPECIFIED",
+    "IN_APP",
+    "PC_EMULATOR",
+    "NATIVE_PC",
+    "PLAY_STORE",
+    "OUTSIDE_PLAY_STORE"
+  ],
+  "Order.state": [
+    "STATE_UNSPECIFIED",
+    "PENDING",
+    "PROCESSED",
+    "CANCELED",
+    "PENDING_REFUND",
+    "PARTIALLY_REFUNDED",
+    "REFUNDED"
+  ],
+  "PartialRefundEvent.state": [
+    "STATE_UNSPECIFIED",
+    "PENDING",
+    "PROCESSED_SUCCESSFULLY"
   ],
   "PriceStepUpConsentDetails.state": [
     "CONSENT_STATE_UNSPECIFIED",
@@ -32,6 +59,12 @@
     "ACKNOWLEDGEMENT_STATE_PENDING",
     "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
   ],
+  "ProrationPeriodDetails.originalOfferPhase": [
+    "OFFER_PHASE_UNSPECIFIED",
+    "BASE",
+    "INTRODUCTORY",
+    "FREE_TRIAL"
+  ],
   "ProrationPeriodOfferPhase.originalOfferPhaseType": [
     "ORIGINAL_OFFER_PHASE_TYPE_UNSPECIFIED",
     "BASE",
@@ -43,6 +76,17 @@
     "PURCHASED",
     "CANCELLED",
     "PENDING"
+  ],
+  "RefundEvent.refundReason": [
+    "REFUND_REASON_UNSPECIFIED",
+    "OTHER",
+    "CHARGEBACK"
+  ],
+  "SubscriptionDetails.offerPhase": [
+    "OFFER_PHASE_UNSPECIFIED",
+    "BASE",
+    "INTRODUCTORY",
+    "FREE_TRIAL"
   ],
   "SubscriptionItemPriceChangeDetails.priceChangeMode": [
     "PRICE_CHANGE_MODE_UNSPECIFIED",
