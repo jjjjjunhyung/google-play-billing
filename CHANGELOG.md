@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Changed
+
+- Reworded the README, the crate documentation and the package description
+  and keywords so that they say what the crate is for: server-side
+  verification of in-app purchases and subscriptions. The API and its
+  behaviour are unchanged.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added
@@ -21,5 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jjjjjunhyung/google-play-billing/releases/tag/v0.1.0
