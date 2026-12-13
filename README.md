@@ -25,10 +25,9 @@ purchase changes.
 - **Purchase resources.** Typed subscription and one-time product purchases,
   with the checks a backend needs: does the purchase give access, does it
   still need to be acknowledged.
-- **Client.** Fetches a purchase from the Google Play Developer API
-  (`androidpublisher` v3) by its purchase token, and acknowledges or consumes
-  it. Signs in with a service account key or with Application Default
-  Credentials.
+- **Client.** Fetches a purchase from the Google Play Developer API by its
+  purchase token, and acknowledges or consumes it. Signs in with a service
+  account key or with Application Default Credentials.
 
 The other parts of the Google Play Developer API, such as publishing an app
 or managing its products, are out of scope.
