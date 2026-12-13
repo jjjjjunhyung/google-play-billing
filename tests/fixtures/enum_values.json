@@ -38,6 +38,12 @@
     "PARTIALLY_REFUNDED",
     "REFUNDED"
   ],
+  "OrdersReviewRefundRequest.refundPreference": [
+    "REFUND_PREFERENCE_UNSPECIFIED",
+    "DECLINE",
+    "APPROVE",
+    "NEUTRAL"
+  ],
   "PartialRefundEvent.state": [
     "STATE_UNSPECIFIED",
     "PENDING",

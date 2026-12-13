@@ -3,7 +3,8 @@
 
 use google_play_billing::Timestamp;
 use google_play_billing::orders::{
-    OfferPhase, Order, OrderState, PartialRefundState, PointsDetails, RefundReason, SalesChannel,
+    ConsumptionUsageEvent, OfferPhase, Order, OrderState, OrdersReviewRefundRequest,
+    PartialRefundState, PointsDetails, RefundPreference, RefundReason, SalesChannel,
 };
 use serde_json::{Value, json};
 
@@ -213,4 +214,71 @@ fn points_are_read_as_string_or_number_and_written_as_strings() {
     );
     assert_eq!(without.points_spent, None);
     assert_eq!(serde_json::to_value(&without).unwrap(), json!({}));
+}
+
+#[test]
+fn refund_review_always_says_whether_a_sample_was_provided() {
+    // Google Play requires the member, so `false` is written too.
+    let plain = OrdersReviewRefundRequest::new("refund-token", RefundPreference::Approve);
+    let with_a_sample = plain.clone().with_sample_content_provided();
+
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({
+            "pendingRefundToken": "refund-token",
+            "refundPreference": "APPROVE",
+            "sampleContentProvided": false
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&with_a_sample).unwrap(),
+        json!({
+            "pendingRefundToken": "refund-token",
+            "refundPreference": "APPROVE",
+            "sampleContentProvided": true
+        })
+    );
+}
+
+#[test]
+fn refund_review_carries_what_the_user_consumed() {
+    let mut event = ConsumptionUsageEvent::default();
+    event.consumption_time = Some(time("2026-12-01T09:30:00Z"));
+    event.consumption_item_description = Some("Downloaded the album".to_owned());
+    event.ip_address = Some("203.0.113.7".to_owned());
+
+    let request = OrdersReviewRefundRequest::new("refund-token", RefundPreference::Decline)
+        .with_consumption_percentage_milliunits(45_200)
+        .with_consumption_usage_events(vec![event]);
+
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        json!({
+            "pendingRefundToken": "refund-token",
+            "refundPreference": "DECLINE",
+            "sampleContentProvided": false,
+            "consumptionPercentageMilliunits": 45200,
+            "consumptionUsageEvents": [{
+                "consumptionTime": "2026-12-01T09:30:00Z",
+                "consumptionItemDescription": "Downloaded the album",
+                "ipAddress": "203.0.113.7"
+            }]
+        })
+    );
+}
+
+#[test]
+fn refund_preference_keeps_a_constant_it_does_not_know() {
+    let preference = RefundPreference::from("PARTIAL");
+
+    assert!(matches!(preference, RefundPreference::Unknown(_)));
+    assert_eq!(preference.as_str(), "PARTIAL");
+    assert_eq!(
+        serde_json::to_value(OrdersReviewRefundRequest::new("refund-token", preference)).unwrap(),
+        json!({
+            "pendingRefundToken": "refund-token",
+            "refundPreference": "PARTIAL",
+            "sampleContentProvided": false
+        })
+    );
 }

@@ -5,14 +5,16 @@
 use std::error::Error as _;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
+use std::time::Duration;
 
 use google_play_billing::client::{
     Client, Error, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
 };
-use google_play_billing::orders::OrderState;
+use google_play_billing::orders::{OrderState, OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
-    CancellationContext, CancellationType, PurchaseState, RevocationContext, SubscriptionState,
-    VoidedReason,
+    CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
+    PurchaseState, RevocationContext, SchedulePlanTransitionRequest, SubscriptionState,
+    TransitionState, VoidedReason,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{any, body_json, header, method, path};
@@ -66,6 +68,16 @@ async fn server_expecting_acknowledgement(route: &str) -> MockServer {
 async fn server_answering(status: u16, body: &str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(status).set_body_string(body))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The same for a request of any method.
+async fn server_answering_any(status: u16, body: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(any())
         .respond_with(ResponseTemplate::new(status).set_body_string(body))
         .mount(&server)
         .await;
@@ -197,13 +209,19 @@ async fn consumes_product_without_a_request_body() {
 /// A mock server that expects one POST at `route` under the purchases of the
 /// app, with the JSON `body`.
 async fn server_expecting_post(route: &str, body: Value) -> MockServer {
+    server_expecting_post_at(format!("{PURCHASES}{route}"), body, json!({})).await
+}
+
+/// A mock server that expects one POST at `route` with the JSON `body`, and
+/// answers it with `answer`.
+async fn server_expecting_post_at(route: String, body: Value, answer: Value) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path(format!("{PURCHASES}{route}")))
+        .and(path(route))
         .and(header("authorization", "Bearer test-token"))
         .and(header("content-type", "application/json"))
         .and(body_json(body))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
         .expect(1)
         .mount(&server)
         .await;
@@ -292,6 +310,244 @@ async fn sends_the_request_bodies_the_discovery_document_describes() {
         .app(PACKAGE)
         .subscriptions()
         .revoke("PURCHASE_TOKEN", &revocation)
+        .await
+        .unwrap();
+}
+
+/// A fixture that holds every member of a request body.
+fn body_fixture(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn sends_the_bodies_the_discovery_document_describes_for_the_later_methods() {
+    let defer = body_fixture(include_str!(
+        "fixtures/defer_subscription_purchase_request.full.json"
+    ));
+    let schedule = body_fixture(include_str!(
+        "fixtures/schedule_plan_transition_request.full.json"
+    ));
+    let cancel = body_fixture(include_str!(
+        "fixtures/cancel_plan_transition_request.full.json"
+    ));
+    let activate = body_fixture(include_str!(
+        "fixtures/activate_offer_targeting_request.full.json"
+    ));
+    let deactivate = body_fixture(include_str!(
+        "fixtures/deactivate_offer_targeting_request.full.json"
+    ));
+    let review = body_fixture(include_str!(
+        "fixtures/orders_review_refund_request.full.json"
+    ));
+    let deferral: DeferralContext =
+        serde_json::from_value(defer["deferralContext"].clone()).unwrap();
+    let scheduling: SchedulePlanTransitionRequest =
+        serde_json::from_value(schedule.clone()).unwrap();
+    let cancelling: CancelPlanTransitionRequest = serde_json::from_value(cancel.clone()).unwrap();
+    let reviewing: OrdersReviewRefundRequest = serde_json::from_value(review.clone()).unwrap();
+    let tokens = "/subscriptionsv2/tokens/PURCHASE_TOKEN";
+
+    let server = server_expecting_post(&format!("{tokens}:defer"), defer).await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+    subscriptions
+        .defer("PURCHASE_TOKEN", &deferral)
+        .await
+        .unwrap();
+
+    let server = server_expecting_post(&format!("{tokens}:schedulePlanTransition"), schedule).await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+    subscriptions
+        .schedule_plan_transition("PURCHASE_TOKEN", &scheduling)
+        .await
+        .unwrap();
+
+    let server = server_expecting_post(&format!("{tokens}:cancelPlanTransition"), cancel).await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+    subscriptions
+        .cancel_plan_transition("PURCHASE_TOKEN", &cancelling)
+        .await
+        .unwrap();
+
+    let server = server_expecting_post(&format!("{tokens}:activateOfferTargeting"), activate).await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+    subscriptions
+        .activate_offer_targeting("PURCHASE_TOKEN", "offerId-value")
+        .await
+        .unwrap();
+
+    let server =
+        server_expecting_post(&format!("{tokens}:deactivateOfferTargeting"), deactivate).await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+    subscriptions
+        .deactivate_offer_targeting("PURCHASE_TOKEN", "offerId-value")
+        .await
+        .unwrap();
+
+    let server =
+        server_expecting_post_at(format!("{ORDERS}/GPA.1111:reviewrefund"), review, json!({}))
+            .await;
+    let client = client_for(server.uri());
+    client
+        .app(PACKAGE)
+        .orders()
+        .review_refund("GPA.1111", &reviewing)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn defers_subscription() {
+    let a_week = Duration::from_secs(7 * 24 * 60 * 60);
+    let server = server_expecting_post_at(
+        format!("{PURCHASES}/subscriptionsv2/tokens/PURCHASE_TOKEN:defer"),
+        json!({ "deferralContext": { "deferDuration": "604800s", "etag": "etag-1" } }),
+        json!({
+            "itemExpiryTimeDetails": [
+                { "productId": "monthly001", "expiryTime": "2026-07-08T00:00:00Z" }
+            ]
+        }),
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let answer = client
+        .app(PACKAGE)
+        .subscriptions()
+        .defer("PURCHASE_TOKEN", &DeferralContext::new(a_week, "etag-1"))
+        .await
+        .unwrap();
+
+    let item = &answer.item_expiry_time_details[0];
+    assert_eq!(item.product_id.as_deref(), Some("monthly001"));
+    assert_eq!(
+        item.expiry_time,
+        Some("2026-07-08T00:00:00Z".parse().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn schedules_and_cancels_a_plan_transition() {
+    let earliest = "2027-03-01T00:00:00Z".parse().unwrap();
+    let server = server_expecting_post_at(
+        format!("{PURCHASES}/subscriptionsv2/tokens/PURCHASE_TOKEN:schedulePlanTransition"),
+        json!({
+            "productId": "student_plan",
+            "earliestTransitionEffectiveTime": "2027-03-01T00:00:00Z",
+            "tentativeTransition": {}
+        }),
+        json!({
+            "planTransitionDetails": {
+                "productId": "regular_plan",
+                "basePlanId": "monthly",
+                "transitionInfo": {
+                    "transitionState": "SCHEDULED",
+                    "expectedTransitionTime": "2027-03-15T00:00:00Z"
+                }
+            }
+        }),
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let answer = client
+        .app(PACKAGE)
+        .subscriptions()
+        .schedule_plan_transition(
+            "PURCHASE_TOKEN",
+            &SchedulePlanTransitionRequest::tentative("student_plan", earliest),
+        )
+        .await
+        .unwrap();
+
+    let transition = answer.plan_transition_details.as_ref().unwrap();
+    assert_eq!(transition.product_id.as_deref(), Some("regular_plan"));
+    assert_eq!(
+        transition
+            .transition_info
+            .as_ref()
+            .unwrap()
+            .transition_state,
+        TransitionState::Scheduled
+    );
+
+    let server = server_expecting_post(
+        "/subscriptionsv2/tokens/PURCHASE_TOKEN:cancelPlanTransition",
+        json!({ "productId": "student_plan" }),
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .cancel_plan_transition(
+            "PURCHASE_TOKEN",
+            &CancelPlanTransitionRequest::new("student_plan"),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn activates_and_deactivates_offer_targeting() {
+    // Google's guide says a success is a 204 without a body.
+    for action in ["activateOfferTargeting", "deactivateOfferTargeting"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "{PURCHASES}/subscriptionsv2/tokens/PURCHASE_TOKEN:{action}"
+            )))
+            .and(header("authorization", "Bearer test-token"))
+            .and(header("content-type", "application/json"))
+            .and(body_json(json!({ "offerId": "winback_01" })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(server.uri());
+        let subscriptions = client.app(PACKAGE).subscriptions();
+
+        if action == "activateOfferTargeting" {
+            subscriptions
+                .activate_offer_targeting("PURCHASE_TOKEN", "winback_01")
+                .await
+                .unwrap();
+        } else {
+            subscriptions
+                .deactivate_offer_targeting("PURCHASE_TOKEN", "winback_01")
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn reviews_a_refund() {
+    let server = server_expecting_post_at(
+        format!("{ORDERS}/GPA.1111:reviewrefund"),
+        json!({
+            "pendingRefundToken": "REFUND_TOKEN",
+            "refundPreference": "DECLINE",
+            "sampleContentProvided": true,
+            "consumptionPercentageMilliunits": 100000
+        }),
+        json!({}),
+    )
+    .await;
+    let client = client_for(server.uri());
+    let request = OrdersReviewRefundRequest::new("REFUND_TOKEN", RefundPreference::Decline)
+        .with_sample_content_provided()
+        .with_consumption_percentage_milliunits(100_000);
+
+    client
+        .app(PACKAGE)
+        .orders()
+        .review_refund("GPA.1111", &request)
         .await
         .unwrap();
 }
@@ -704,6 +960,30 @@ async fn decode_error_names_the_members_of_orders_and_voided_purchases() {
         "the response is not what this crate expects at `voidedPurchases[0].voidedReason` \
          (line 1, column 46)"
     );
+
+    let server = server_answering_any(
+        200,
+        r#"{ "itemExpiryTimeDetails": [{ "expiryTime": "soon" }] }"#,
+    )
+    .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .defer(
+            "PURCHASE_TOKEN",
+            &DeferralContext::new(Duration::from_secs(86_400), "etag-1"),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "the response is not what this crate expects at `itemExpiryTimeDetails[0].expiryTime` \
+         (line 1, column 50)"
+    );
 }
 
 #[tokio::test]
@@ -846,6 +1126,7 @@ async fn sends_nothing_for_an_empty_argument() {
     let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
     let revocation = RevocationContext::full_refund();
     let no_order_ids: [&str; 0] = [];
+    let (deferral, scheduling, cancelling, review) = later_requests();
 
     let errors = [
         app.subscriptions().get("").await.unwrap_err(),
@@ -873,6 +1154,24 @@ async fn sends_nothing_for_an_empty_argument() {
         app.orders().batch_get(&["GPA.1111", ""]).await.unwrap_err(),
         app.orders().refund("").await.unwrap_err(),
         app.orders().refund_and_revoke("").await.unwrap_err(),
+        app.orders().review_refund("", &review).await.unwrap_err(),
+        app.subscriptions().defer("", &deferral).await.unwrap_err(),
+        app.subscriptions()
+            .schedule_plan_transition("", &scheduling)
+            .await
+            .unwrap_err(),
+        app.subscriptions()
+            .cancel_plan_transition("", &cancelling)
+            .await
+            .unwrap_err(),
+        app.subscriptions()
+            .activate_offer_targeting("", "winback_01")
+            .await
+            .unwrap_err(),
+        app.subscriptions()
+            .deactivate_offer_targeting("", "winback_01")
+            .await
+            .unwrap_err(),
         client.app("").products().get("TOKEN").await.unwrap_err(),
         client.app("").orders().get("GPA.1111").await.unwrap_err(),
         client
@@ -1238,6 +1537,179 @@ async fn error_of_a_cancellation_or_a_revocation_does_not_reveal_the_purchase_to
 }
 
 #[tokio::test]
+async fn error_of_a_refund_review_does_not_reveal_the_refund_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {
+                "code": 400,
+                "message": "The review for R3FUND_T0K3N of order GPA.1111 came too late."
+            }
+        })))
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .orders()
+        .review_refund(
+            "GPA.1111",
+            &OrdersReviewRefundRequest::new("R3FUND_T0K3N", RefundPreference::Decline),
+        )
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(
+        api.message,
+        "The review for [refund token] of order GPA.1111 came too late."
+    );
+    assert!(!all_text(&error).contains("R3FUND_T0K3N"));
+}
+
+/// A mock server that answers a POST with the status 400 and whatever
+/// `answer` makes of the body of the request.
+async fn server_quoting_the_request(answer: fn(&str) -> String) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |request: &Request| {
+            let body = String::from_utf8_lossy(&request.body);
+            ResponseTemplate::new(400).set_body_string(answer(&body))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The error of a refund review whose token holds a quote and a backslash,
+/// which JSON escapes.
+async fn refund_review_error(server: &MockServer) -> Error {
+    client_for(server.uri())
+        .app(PACKAGE)
+        .orders()
+        .review_refund(
+            "GPA.1111",
+            &OrdersReviewRefundRequest::new(r#"R3F"UND\T0K3N"#, RefundPreference::Decline),
+        )
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn error_of_a_refund_review_does_not_reveal_a_refund_token_google_quotes_with_the_body() {
+    // The message repeats the body, which spells the token as JSON does.
+    let server = server_quoting_the_request(|body| {
+        json!({ "error": { "code": 400, "message": format!("cannot take {body}") } }).to_string()
+    })
+    .await;
+
+    let error = refund_review_error(&server).await;
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(
+        api.message,
+        r#"cannot take {"pendingRefundToken":"[refund token]","refundPreference":"DECLINE","sampleContentProvided":false}"#
+    );
+    assert!(!all_text(&error).contains("UND"));
+}
+
+#[tokio::test]
+async fn error_of_a_refund_review_does_not_reveal_a_refund_token_quoted_as_a_json_string() {
+    // The message repeats the body as a JSON string, which escapes the
+    // body, and the token in it, once more.
+    let server = server_quoting_the_request(|body| {
+        let quoted = serde_json::to_string(body).unwrap();
+        json!({ "error": { "code": 400, "message": format!("cannot take {quoted}") } }).to_string()
+    })
+    .await;
+
+    let error = refund_review_error(&server).await;
+
+    let api = error.as_api_error().expect("an API error");
+    assert!(
+        api.message
+            .starts_with(r#"cannot take "{\"pendingRefundToken\":\"[refund token]\","#),
+        "{}",
+        api.message
+    );
+    assert!(!all_text(&error).contains("UND"));
+}
+
+#[tokio::test]
+async fn error_of_a_refund_review_does_not_quote_an_answer_in_another_format() {
+    // A server that repeats the body can write it in ways of its own, in
+    // which the token is not found. Such an answer is not quoted at all.
+    let answers: [fn(&str) -> String; 3] = [
+        |body| format!("cannot take {body}"),
+        |body| json!({ "message": format!("cannot take {body}") }).to_string(),
+        |body| {
+            format!(
+                r#"{{"message":"cannot take {}"}}"#,
+                body.replace('\\', r"\u005c").replace('"', r"\u0022")
+            )
+        },
+    ];
+
+    for answer in answers {
+        let server = server_quoting_the_request(answer).await;
+
+        let error = refund_review_error(&server).await;
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!((api.status, api.message.as_str()), (400, ""));
+        assert_eq!(error.to_string(), "Google Play Developer API answered 400");
+        assert!(!all_text(&error).contains("UND"));
+    }
+}
+
+#[tokio::test]
+async fn error_of_the_later_subscription_methods_does_not_reveal_the_purchase_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": { "code": 409, "message": "The subscription S3CR3T_T0K3N has changed." }
+        })))
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+    let subscriptions = client.app(PACKAGE).subscriptions();
+    let (deferral, scheduling, cancelling, _) = later_requests();
+
+    let errors = [
+        subscriptions
+            .defer("S3CR3T_T0K3N", &deferral)
+            .await
+            .unwrap_err(),
+        subscriptions
+            .schedule_plan_transition("S3CR3T_T0K3N", &scheduling)
+            .await
+            .unwrap_err(),
+        subscriptions
+            .cancel_plan_transition("S3CR3T_T0K3N", &cancelling)
+            .await
+            .unwrap_err(),
+        subscriptions
+            .activate_offer_targeting("S3CR3T_T0K3N", "winback_01")
+            .await
+            .unwrap_err(),
+        subscriptions
+            .deactivate_offer_targeting("S3CR3T_T0K3N", "winback_01")
+            .await
+            .unwrap_err(),
+    ];
+
+    for error in errors {
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(
+            api.message,
+            "The subscription [purchase token] has changed."
+        );
+        assert!(!all_text(&error).contains("S3CR3T_T0K3N"));
+    }
+}
+
+#[tokio::test]
 async fn error_of_an_order_request_keeps_what_the_server_said() {
     // No purchase token goes out with the request, so there is none to blot
     // out. The access token still is.
@@ -1379,6 +1851,26 @@ async fn reports_a_success_whose_body_breaks_off_as_a_transport_error() {
 }
 
 #[tokio::test]
+async fn reports_an_answer_it_needs_that_breaks_off_as_a_transport_error() {
+    // A deferral answers with the new expiry times. Without them there is
+    // nothing to hand back, though the deferral may have taken place.
+    let base_url = server_answering_raw(
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{ \"itemExpiryTimeDetails\":",
+    );
+    let client = client_for(base_url);
+    let (deferral, _, _, _) = later_requests();
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .defer("PURCHASE_TOKEN", &deferral)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+}
+
+#[tokio::test]
 async fn takes_a_success_status_for_done_when_a_body_it_does_not_need_breaks_off() {
     // These methods answer with nothing the caller needs. Once the status
     // says that Google Play did what was asked, a body that breaks off must
@@ -1427,6 +1919,7 @@ async fn sends_nothing_for_an_argument_that_would_change_the_path() {
     let app = client.app(PACKAGE);
     let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
     let revocation = RevocationContext::full_refund();
+    let (deferral, scheduling, cancelling, review) = later_requests();
 
     // `Url` drops a `.` or `..` segment and strips tabs and newlines.
     for value in [
@@ -1474,6 +1967,30 @@ async fn sends_nothing_for_an_argument_that_would_change_the_path() {
             app.orders().get(value).await.unwrap_err(),
             app.orders().refund(value).await.unwrap_err(),
             app.orders().refund_and_revoke(value).await.unwrap_err(),
+            app.orders()
+                .review_refund(value, &review)
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .defer(value, &deferral)
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .schedule_plan_transition(value, &scheduling)
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .cancel_plan_transition(value, &cancelling)
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .activate_offer_targeting(value, "winback_01")
+                .await
+                .unwrap_err(),
+            app.subscriptions()
+                .deactivate_offer_targeting(value, "winback_01")
+                .await
+                .unwrap_err(),
             client.app(value).products().get("TOKEN").await.unwrap_err(),
             client
                 .app(value)
@@ -1525,6 +2042,33 @@ fn client_and_its_requests_can_move_between_threads() {
     assert_send(app.orders().batch_get(&owned));
     assert_send(app.orders().refund("GPA.1111"));
     assert_send(app.orders().refund_and_revoke("GPA.1111"));
+
+    let (deferral, scheduling, cancelling, review) = later_requests();
+    let subscriptions = app.subscriptions();
+    assert_send(subscriptions.defer("TOKEN", &deferral));
+    assert_send(subscriptions.schedule_plan_transition("TOKEN", &scheduling));
+    assert_send(subscriptions.cancel_plan_transition("TOKEN", &cancelling));
+    assert_send(subscriptions.activate_offer_targeting("TOKEN", "winback_01"));
+    assert_send(subscriptions.deactivate_offer_targeting("TOKEN", "winback_01"));
+    assert_send(app.orders().review_refund("GPA.1111", &review));
+}
+
+/// One request of each of the methods that take a body of their own.
+fn later_requests() -> (
+    DeferralContext,
+    SchedulePlanTransitionRequest,
+    CancelPlanTransitionRequest,
+    OrdersReviewRefundRequest,
+) {
+    (
+        DeferralContext::new(Duration::from_secs(86_400), "etag-1"),
+        SchedulePlanTransitionRequest::tentative(
+            "student_plan",
+            "2027-03-01T00:00:00Z".parse().unwrap(),
+        ),
+        CancelPlanTransitionRequest::new("student_plan"),
+        OrdersReviewRefundRequest::new("REFUND_TOKEN", RefundPreference::Neutral),
+    )
 }
 
 #[test]

@@ -294,6 +294,107 @@ pub(crate) mod option_int64_string {
     }
 }
 
+/// A length of time Google writes as seconds that end in `s`, such as
+/// `"3.5s"`, in a field it may leave out.
+pub(crate) mod option_google_duration {
+    use std::fmt;
+    use std::time::Duration;
+
+    use serde::de::{self, Deserializer, Unexpected, Visitor};
+    use serde::ser::Serializer;
+    use serde::{Deserialize, Serialize};
+
+    struct GoogleDuration(Duration);
+
+    /// Reads the seconds, with up to nine fractional digits. A negative
+    /// length, which Google's format allows, has no place in a `Duration`.
+    fn parse(text: &str) -> Option<Duration> {
+        fn all_digits(text: &str) -> bool {
+            !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+        }
+
+        let seconds = text.strip_suffix('s')?;
+        let (whole, fraction) = match seconds.split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (seconds, None),
+        };
+        if !all_digits(whole) {
+            return None;
+        }
+        let nanos = match fraction {
+            Some(fraction) if all_digits(fraction) && fraction.len() <= 9 => {
+                format!("{fraction:0<9}").parse().ok()?
+            }
+            Some(_) => return None,
+            None => 0,
+        };
+        Some(Duration::new(whole.parse().ok()?, nanos))
+    }
+
+    // Written the way Google does: with no fractional digits or with three,
+    // six or nine of them.
+    impl fmt::Display for GoogleDuration {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let seconds = self.0.as_secs();
+            let fraction = format!("{:09}", self.0.subsec_nanos());
+            let width = fraction.trim_end_matches('0').len().div_ceil(3) * 3;
+            if width == 0 {
+                write!(formatter, "{seconds}s")
+            } else {
+                write!(formatter, "{seconds}.{}s", &fraction[..width])
+            }
+        }
+    }
+
+    impl Serialize for GoogleDuration {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(self)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for GoogleDuration {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct SecondsVisitor;
+
+            impl Visitor<'_> for SecondsVisitor {
+                type Value = GoogleDuration;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str(
+                        "a length of time in seconds that is not negative and ends in `s`, \
+                         such as `3.5s`",
+                    )
+                }
+
+                fn visit_str<E: de::Error>(self, value: &str) -> Result<GoogleDuration, E> {
+                    parse(value)
+                        .map(GoogleDuration)
+                        .ok_or_else(|| E::invalid_value(Unexpected::Str(value), &self))
+                }
+            }
+
+            deserializer.deserialize_str(SecondsVisitor)
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Option::<GoogleDuration>::deserialize(deserializer)?.map(|duration| duration.0))
+    }
+
+    pub(crate) fn serialize<S>(
+        duration: &Option<Duration>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        duration.map(GoogleDuration).serialize(serializer)
+    }
+}
+
 /// Whether a value is the one Google leaves out of its JSON.
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()

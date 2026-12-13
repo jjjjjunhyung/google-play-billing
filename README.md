@@ -29,10 +29,11 @@ notifications that tell when a purchase changes.
   a purchase and what was refunded, and the list of the purchases that were
   voided.
 - **Client.** Fetches a purchase from the Google Play Developer API by its
-  purchase token, and acknowledges or consumes it. Cancels or revokes a
-  subscription, lists the voided purchases, and fetches or refunds an order.
-  Signs in with a service account key or with Application Default
-  Credentials.
+  purchase token, and acknowledges or consumes it. Cancels, revokes or defers
+  a subscription, schedules its plan transition and targets offers at it.
+  Lists the voided purchases, fetches or refunds an order, and answers a
+  refund review. Signs in with a service account key or with Application
+  Default Credentials.
 
 The other parts of the Google Play Developer API, such as publishing an app
 or managing its products, are out of scope.
@@ -108,8 +109,8 @@ Purchase tokens, refund tokens and the account and profile IDs identify a
 purchase or its buyer, and a purchase made with Subscribe with Google carries
 the buyer's name and email address. Keep them, and the `Debug` output of the
 notifications, purchases and orders that contain them, out of your logs. The
-errors of the client leave out the request URL and the purchase token of the
-request for the same reason.
+errors of the client leave out the request URL and the purchase token or
+refund token of the request for the same reason.
 
 ## Refunds and cancellations
 
@@ -182,6 +183,36 @@ async fn revoke_with_a_prorated_refund(client: &Client, purchase_token: &str) ->
 /// Refunds one order. The user keeps what was bought.
 async fn refund(client: &Client, order_id: &str) -> Result<(), Error> {
     client.app("com.example.app").orders().refund(order_id).await
+}
+```
+
+When a user disputes a charge, Google Play may ask what the developer makes of
+it, with a pending refund review notification. The answer is due within 24
+hours:
+
+```rust,no_run
+use google_play_billing::client::{Client, Error};
+use google_play_billing::orders::{OrdersReviewRefundRequest, RefundPreference};
+use google_play_billing::rtdn::PendingRefundReviewNotification;
+
+async fn answer_a_refund_review(
+    client: &Client,
+    review: &PendingRefundReviewNotification,
+) -> Result<(), Error> {
+    let Some(order_id) = review.order_id.as_deref() else {
+        return Ok(());
+    };
+    // Say what your records show: here, that the user used up the purchase.
+    let request = OrdersReviewRefundRequest::new(
+        review.pending_refund_token.as_str(),
+        RefundPreference::Decline,
+    )
+    .with_consumption_percentage_milliunits(100_000);
+    client
+        .app("com.example.app")
+        .orders()
+        .review_refund(order_id, &request)
+        .await
 }
 ```
 

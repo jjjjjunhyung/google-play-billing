@@ -2,10 +2,11 @@
 //! API.
 //!
 //! The client fetches the state of a purchase and acknowledges or consumes
-//! it. It also cancels and revokes subscriptions, lists the purchases that
-//! were voided, and fetches and refunds orders. It needs an OAuth 2.0 access
-//! token for an account that has access to the app in the Play Console,
-//! usually a service account.
+//! it. It also changes subscriptions: it cancels, revokes or defers them,
+//! schedules their plan transitions and targets offers at them. It lists the
+//! purchases that were voided, fetches and refunds orders, and answers
+//! refund reviews. It needs an OAuth 2.0 access token for an account that
+//! has access to the app in the Play Console, usually a service account.
 //!
 #![cfg_attr(feature = "gcp-auth", doc = "```no_run")]
 #![cfg_attr(not(feature = "gcp-auth"), doc = "```ignore")]
@@ -80,12 +81,13 @@ use serde::de::DeserializeOwned;
 pub use auth::{SCOPE, StaticToken, TokenFuture, TokenSource};
 pub use error::{ApiError, Error, ErrorReason};
 
-use error::Blotter;
+use error::{Blotter, Secret};
 
-use crate::orders::{BatchGetOrdersResponse, Order};
+use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
-    CancellationContext, ProductPurchaseV2, RevocationContext, SubscriptionPurchaseV2,
-    VoidedPurchasesListResponse,
+    CancelPlanTransitionRequest, CancellationContext, DeferSubscriptionPurchaseResponse,
+    DeferralContext, ProductPurchaseV2, RevocationContext, SchedulePlanTransitionRequest,
+    SchedulePlanTransitionResponse, SubscriptionPurchaseV2, VoidedPurchasesListResponse,
 };
 
 const DEFAULT_BASE_URL: &str = "https://androidpublisher.googleapis.com/";
@@ -133,14 +135,14 @@ impl Client {
 
     /// Sends one request, and hands the body of a success response to
     /// `read`, or the error that kept the body from arriving. `body` is the
-    /// JSON body of a method that takes one, and `purchase_token` is the
-    /// token in the path of `url`, if it holds one.
+    /// JSON body of a method that takes one, and `secret` is the token the
+    /// request carries in its path or its body, if it carries one.
     async fn send<T>(
         &self,
         method: Method,
         url: Url,
         body: Option<String>,
-        purchase_token: Option<&str>,
+        secret: Secret<'_>,
         read: impl FnOnce(Result<&[u8], Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let access_token = self
@@ -168,7 +170,7 @@ impl Client {
         let status = response.status();
         let body = response.bytes().await;
         // A server can repeat in its answer what the request carried.
-        let mut blotter = Blotter::new(purchase_token.unwrap_or_default(), &access_token);
+        let mut blotter = Blotter::for_request(secret, &access_token);
         if status.is_success() {
             match body {
                 Ok(body) => read(Ok(&body), &mut blotter),
@@ -391,6 +393,13 @@ fn json_body(body: &impl Serialize) -> Result<String, Error> {
         .map_err(|_| Error::InvalidArgument("the request body cannot be written as JSON"))
 }
 
+/// How the JSON of a request body spells `text`, without the quotes around
+/// it.
+fn json_spelling(text: &str) -> Result<String, Error> {
+    let quoted = json_body(&text)?;
+    Ok(quoted[1..quoted.len() - 1].to_owned())
+}
+
 /// The body of `purchases.subscriptionsv2.cancel`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -403,6 +412,21 @@ struct CancelSubscriptionPurchaseRequest<'a> {
 #[serde(rename_all = "camelCase")]
 struct RevokeSubscriptionPurchaseRequest<'a> {
     revocation_context: &'a RevocationContext,
+}
+
+/// The body of `purchases.subscriptionsv2.defer`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeferSubscriptionPurchaseRequest<'a> {
+    deferral_context: &'a DeferralContext,
+}
+
+/// The body of `purchases.subscriptionsv2.activateOfferTargeting` and of
+/// `deactivateOfferTargeting`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfferTargetingRequest<'a> {
+    offer_id: &'a str,
 }
 
 /// The purchases and orders of one app. Made by [`Client::app`].
@@ -447,34 +471,41 @@ impl<'a> App<'a> {
         Ok(url)
     }
 
-    /// Fetches what is at `url`. `purchase_token` is the token in its path,
-    /// if it holds one.
-    async fn get<T: DeserializeOwned>(
-        self,
-        url: Url,
-        purchase_token: Option<&str>,
-    ) -> Result<T, Error> {
+    /// Fetches what is at `url`. `secret` is the token in its path, if it
+    /// holds one.
+    async fn get<T: DeserializeOwned>(self, url: Url, secret: Secret<'_>) -> Result<T, Error> {
         self.client
-            .send(Method::GET, url, None, purchase_token, |body, blotter| {
+            .send(Method::GET, url, None, secret, |body, blotter| {
                 error::decode(body?, blotter)
             })
             .await
     }
 
-    /// Posts to `url`, with a JSON body if the method takes one.
-    /// `purchase_token` is the token in the path, if it holds one.
+    /// Posts to `url`, with a JSON body if the method takes one. `secret` is
+    /// the token in the path or in the body, if there is one.
     ///
     /// The methods posted to answer with nothing the caller needs, so the
     /// success status is the whole answer: Google Play has done what was
     /// asked, also when the body that came with the status broke off.
-    async fn post(
+    async fn post(self, url: Url, body: Option<String>, secret: Secret<'_>) -> Result<(), Error> {
+        self.client
+            .send(Method::POST, url, body, secret, |_, _| Ok(()))
+            .await
+    }
+
+    /// Posts to `url` like [`post`](Self::post), for a method whose answer
+    /// the caller needs. Without the body there is nothing to hand back, so
+    /// a body that breaks off is an error here.
+    async fn post_for<T: DeserializeOwned>(
         self,
         url: Url,
-        body: Option<String>,
-        purchase_token: Option<&str>,
-    ) -> Result<(), Error> {
+        body: String,
+        secret: Secret<'_>,
+    ) -> Result<T, Error> {
         self.client
-            .send(Method::POST, url, body, purchase_token, |_, _| Ok(()))
+            .send(Method::POST, url, Some(body), secret, |body, blotter| {
+                error::decode(body?, blotter)
+            })
             .await
     }
 }
@@ -493,7 +524,9 @@ impl Subscriptions<'_> {
         let url = self
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", purchase_token])?;
-        self.app.get(url, Some(purchase_token)).await
+        self.app
+            .get(url, Secret::PurchaseToken(purchase_token))
+            .await
     }
 
     /// Acknowledges a subscription purchase
@@ -526,7 +559,11 @@ impl Subscriptions<'_> {
             &action,
         ])?;
         self.app
-            .post(url, Some(EMPTY_OBJECT.to_owned()), Some(purchase_token))
+            .post(
+                url,
+                Some(EMPTY_OBJECT.to_owned()),
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 
@@ -550,7 +587,9 @@ impl Subscriptions<'_> {
         let url = self
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
-        self.app.post(url, Some(body), Some(purchase_token)).await
+        self.app
+            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .await
     }
 
     /// Revokes a subscription purchase
@@ -572,7 +611,138 @@ impl Subscriptions<'_> {
         let url = self
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
-        self.app.post(url, Some(body), Some(purchase_token)).await
+        self.app
+            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .await
+    }
+
+    /// Defers the renewal of a subscription purchase
+    /// (`purchases.subscriptionsv2.defer`).
+    ///
+    /// Every item of the subscription expires later by the duration
+    /// `context` names, and the user keeps the subscription for that time
+    /// without being charged. Google's guide speaks of one day to one year
+    /// a call. The answer says when each item expires now.
+    ///
+    /// A [dry run](DeferralContext::dry_run) answers the same and changes
+    /// nothing.
+    ///
+    /// If the answer cannot be read, the error does not tell whether the
+    /// deferral took place. Fetch the purchase to see when it expires.
+    pub async fn defer(
+        self,
+        purchase_token: &str,
+        context: &DeferralContext,
+    ) -> Result<DeferSubscriptionPurchaseResponse, Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(&DeferSubscriptionPurchaseRequest {
+            deferral_context: context,
+        })?;
+        let action = format!("{purchase_token}:defer");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        self.app
+            .post_for(url, body, Secret::PurchaseToken(purchase_token))
+            .await
+    }
+
+    /// Schedules the move of a subscription item to the transition target
+    /// of its plan (`purchases.subscriptionsv2.schedulePlanTransition`).
+    ///
+    /// The item moves at its first renewal at or after the time the request
+    /// names, which Google Play wants 30 to 397 days ahead. Google Play
+    /// refuses the request while a transition of the item is scheduled or
+    /// in progress. The answer describes the transition as it is scheduled.
+    ///
+    /// If the answer cannot be read, the error does not tell whether the
+    /// transition was scheduled. Fetch the purchase to see its
+    /// [`plan_transition_details`](crate::purchases::AutoRenewingPlan::plan_transition_details).
+    pub async fn schedule_plan_transition(
+        self,
+        purchase_token: &str,
+        request: &SchedulePlanTransitionRequest,
+    ) -> Result<SchedulePlanTransitionResponse, Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(request)?;
+        let action = format!("{purchase_token}:schedulePlanTransition");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        self.app
+            .post_for(url, body, Secret::PurchaseToken(purchase_token))
+            .await
+    }
+
+    /// Cancels the plan transition of a subscription item
+    /// (`purchases.subscriptionsv2.cancelPlanTransition`).
+    ///
+    /// Only a [tentative](SchedulePlanTransitionRequest::tentative)
+    /// transition can be cancelled, and only until Google Play has made the
+    /// renewal order of the billing period the item was to move in.
+    pub async fn cancel_plan_transition(
+        self,
+        purchase_token: &str,
+        request: &CancelPlanTransitionRequest,
+    ) -> Result<(), Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(request)?;
+        let action = format!("{purchase_token}:cancelPlanTransition");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        self.app
+            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .await
+    }
+
+    /// Makes an offer available to the user of one subscription purchase
+    /// (`purchases.subscriptionsv2.activateOfferTargeting`).
+    ///
+    /// `offer_id` names a retention offer that the catalog targets user by
+    /// user. Google Play refuses an offer that has never been active in the
+    /// catalog. The targeting belongs to this purchase token: a plan change
+    /// or a resubscription that makes a new token does not take it along. It
+    /// stays until it is
+    /// [deactivated](Self::deactivate_offer_targeting), or until 60 days
+    /// after the subscription expired. The
+    /// [`developer_targeted_offers`](crate::purchases::SubscriptionPurchaseLineItem::developer_targeted_offers)
+    /// of the purchase list what is targeted.
+    pub async fn activate_offer_targeting(
+        self,
+        purchase_token: &str,
+        offer_id: &str,
+    ) -> Result<(), Error> {
+        self.target_offer(purchase_token, offer_id, "activateOfferTargeting")
+            .await
+    }
+
+    /// Takes an offer back from the user of one subscription purchase
+    /// (`purchases.subscriptionsv2.deactivateOfferTargeting`).
+    pub async fn deactivate_offer_targeting(
+        self,
+        purchase_token: &str,
+        offer_id: &str,
+    ) -> Result<(), Error> {
+        self.target_offer(purchase_token, offer_id, "deactivateOfferTargeting")
+            .await
+    }
+
+    async fn target_offer(
+        self,
+        purchase_token: &str,
+        offer_id: &str,
+        action: &str,
+    ) -> Result<(), Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(&OfferTargetingRequest { offer_id })?;
+        let action = format!("{purchase_token}:{action}");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        self.app
+            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .await
     }
 }
 
@@ -590,7 +760,9 @@ impl Products<'_> {
         let url = self
             .app
             .url(&["purchases", "productsv2", "tokens", purchase_token])?;
-        self.app.get(url, Some(purchase_token)).await
+        self.app
+            .get(url, Secret::PurchaseToken(purchase_token))
+            .await
     }
 
     /// Acknowledges a purchase of a product that is not consumed
@@ -603,7 +775,11 @@ impl Products<'_> {
             .app
             .url(&["purchases", "products", product_id, "tokens", &action])?;
         self.app
-            .post(url, Some(EMPTY_OBJECT.to_owned()), Some(purchase_token))
+            .post(
+                url,
+                Some(EMPTY_OBJECT.to_owned()),
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 
@@ -618,7 +794,9 @@ impl Products<'_> {
             .app
             .url(&["purchases", "products", product_id, "tokens", &action])?;
         // The method takes no request body.
-        self.app.post(url, None, Some(purchase_token)).await
+        self.app
+            .post(url, None, Secret::PurchaseToken(purchase_token))
+            .await
     }
 }
 
@@ -687,7 +865,7 @@ impl VoidedPurchases<'_> {
                 .iter()
                 .map(|(name, value)| (*name, value.as_str())),
         );
-        self.app.get(url, None).await
+        self.app.get(url, Secret::None).await
     }
 }
 
@@ -819,7 +997,7 @@ impl Orders<'_> {
     pub async fn get(self, order_id: &str) -> Result<Order, Error> {
         Argument::OrderId.check(order_id)?;
         let url = self.app.url(&["orders", order_id])?;
-        self.app.get(url, None).await
+        self.app.get(url, Secret::None).await
     }
 
     /// Fetches several orders in one request (`orders.batchGet`).
@@ -839,7 +1017,7 @@ impl Orders<'_> {
             &mut url,
             order_ids.iter().map(|id| ("orderIds", id.as_ref())),
         );
-        let response: BatchGetOrdersResponse = self.app.get(url, None).await?;
+        let response: BatchGetOrdersResponse = self.app.get(url, Secret::None).await?;
         Ok(response.orders)
     }
 
@@ -862,6 +1040,41 @@ impl Orders<'_> {
         self.refund_with(order_id, true).await
     }
 
+    /// Tells Google Play what the developer makes of a chargeback under
+    /// review (`orders.reviewrefund`).
+    ///
+    /// Google Play asks with a pending refund review notification, which
+    /// names the order and carries the token the request has to hold, and
+    /// expects the answer within 24 hours. It keeps the first answer to a
+    /// notification: a later one is accepted and ignored.
+    ///
+    /// The refund token is kept out of the errors of this method like a
+    /// purchase token, also where Google Play quotes the body of the
+    /// request. An answer that is not in Google's error format, as a proxy
+    /// may send, is reported by its status alone. Other values of the
+    /// request are not kept out, and Google Play may repeat one it refuses.
+    pub async fn review_refund(
+        self,
+        order_id: &str,
+        request: &OrdersReviewRefundRequest,
+    ) -> Result<(), Error> {
+        Argument::OrderId.check(order_id)?;
+        let body = json_body(request)?;
+        let action = format!("{order_id}:reviewrefund");
+        let url = self.app.url(&["orders", &action])?;
+        let token = request.pending_refund_token.as_deref();
+        let once = token.map(json_spelling).transpose()?;
+        let twice = once.as_deref().map(json_spelling).transpose()?;
+        let secret = match (token, &once, &twice) {
+            (Some(token), Some(once), Some(twice)) => Secret::RefundToken {
+                token,
+                in_json: [once, twice],
+            },
+            _ => Secret::None,
+        };
+        self.app.post(url, Some(body), secret).await
+    }
+
     async fn refund_with(self, order_id: &str, revoke: bool) -> Result<(), Error> {
         Argument::OrderId.check(order_id)?;
         let action = format!("{order_id}:refund");
@@ -870,6 +1083,6 @@ impl Orders<'_> {
             add_query(&mut url, [("revoke", "true")]);
         }
         // The method takes no request body.
-        self.app.post(url, None, None).await
+        self.app.post(url, None, Secret::None).await
     }
 }

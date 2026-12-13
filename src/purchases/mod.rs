@@ -4,8 +4,10 @@
 //! answers when asked about a purchase token, and
 //! [`VoidedPurchasesListResponse`] when asked which purchases were voided.
 //! [`CancellationContext`] and [`RevocationContext`] are what it is told to
-//! end a subscription. They need no network access: parse a response body
-//! with `serde_json`, or let the client of this crate fetch and parse it.
+//! end a subscription, [`DeferralContext`] to put off its renewal, and
+//! [`SchedulePlanTransitionRequest`] to move it to another plan. They need
+//! no network access: parse a response body with `serde_json`, or let the
+//! client of this crate fetch and parse it.
 //!
 //! The types mirror revision `20261210` of the API. Each keeps the name of
 //! the schema it mirrors, so the Google reference applies to it directly.
@@ -39,20 +41,23 @@
 //! voided purchase holds its purchase token. The `Debug` output of either
 //! contains them, so keep it out of your logs.
 
+mod changes;
 mod common;
 mod product;
-mod requests;
 mod subscription;
 mod voided;
 
+pub use changes::{
+    CancelPlanTransitionRequest, CancellationContext, CancellationType,
+    DeferSubscriptionPurchaseResponse, DeferralContext, DefiniteTransition, ItemExpiryTimeDetails,
+    RevocationContext, RevocationContextFullRefund, RevocationContextItemBasedRefund,
+    RevocationContextProratedRefund, SchedulePlanTransitionRequest, SchedulePlanTransitionResponse,
+    TentativeTransition,
+};
 pub use common::{AcknowledgementState, Money};
 pub use product::{
     ConsumptionState, FopType, PreorderOfferDetails, ProductLineItem, ProductOfferDetails,
     ProductPurchaseV2, PurchaseState, PurchaseStateContext, RentOfferDetails, TestPurchaseContext,
-};
-pub use requests::{
-    CancellationContext, CancellationType, RevocationContext, RevocationContextFullRefund,
-    RevocationContextItemBasedRefund, RevocationContextProratedRefund,
 };
 pub use subscription::{
     AutoRenewingPlan, BasePriceOfferPhase, CancelSurveyReason, CancelSurveyResult,
