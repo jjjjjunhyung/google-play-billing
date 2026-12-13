@@ -14,7 +14,8 @@ exclude = [".github/", "tools/"]
 
 [features]
 default = ["client", "gcp-auth"]
-# The HTTP client for the purchases part of the Google Play Developer API.
+# The HTTP client for the purchases and orders parts of the Google Play
+# Developer API.
 client = ["dep:reqwest", "dep:serde_path_to_error"]
 # Access tokens from a service account key or Application Default Credentials.
 gcp-auth = ["client", "dep:gcp_auth", "dep:http"]

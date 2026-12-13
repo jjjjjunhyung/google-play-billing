@@ -1,0 +1,10 @@
+{
+  "revocationContext": {
+    "etag": "etag-value",
+    "fullRefund": {},
+    "itemBasedRefund": {
+      "productId": "productId-value"
+    },
+    "proratedRefund": {}
+  }
+}

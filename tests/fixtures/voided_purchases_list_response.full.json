@@ -1,0 +1,23 @@
+{
+  "pageInfo": {
+    "resultPerPage": 7,
+    "startIndex": 7,
+    "totalResults": 7
+  },
+  "tokenPagination": {
+    "nextPageToken": "nextPageToken-value",
+    "previousPageToken": "previousPageToken-value"
+  },
+  "voidedPurchases": [
+    {
+      "kind": "kind-value",
+      "orderId": "orderId-value",
+      "purchaseTimeMillis": "42",
+      "purchaseToken": "purchaseToken-value",
+      "voidedQuantity": 7,
+      "voidedReason": 7,
+      "voidedSource": 7,
+      "voidedTimeMillis": "42"
+    }
+  ]
+}

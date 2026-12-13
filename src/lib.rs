@@ -11,17 +11,21 @@
 //!   messages Google Play sends when a purchase changes.
 //! - [`purchases`]: the subscription and one-time product purchase resources
 //!   of the Google Play Developer API, with the checks a backend needs: does
-//!   the purchase give access, does it still need to be acknowledged.
+//!   the purchase give access, does it still need to be acknowledged. Also
+//!   the list of voided purchases, and what Google Play is told to cancel or
+//!   revoke a subscription.
+//! - [`orders`]: the order resource, which says what was paid for a purchase
+//!   and what was refunded.
 #![cfg_attr(
     feature = "client",
-    doc = "- [`client`]: an HTTP client that fetches those resources and acknowledges or consumes purchases."
+    doc = "- [`client`]: an HTTP client that fetches those resources, acknowledges or consumes purchases, cancels or revokes subscriptions and refunds orders."
 )]
 #![cfg_attr(
     not(feature = "client"),
-    doc = "- `client`, behind the feature of the same name: an HTTP client that fetches those resources and acknowledges or consumes purchases."
+    doc = "- `client`, behind the feature of the same name: an HTTP client that fetches those resources, acknowledges or consumes purchases, cancels or revokes subscriptions and refunds orders."
 )]
 //!
-//! A notification says only that a purchase changed, so the three are used
+//! A notification says only that a purchase changed, so the parts are used
 //! together: parse the notification, fetch the purchase it names, act on its
 //! state.
 //!
@@ -71,6 +75,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod orders;
 pub mod purchases;
 pub mod rtdn;
 mod serde_util;

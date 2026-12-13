@@ -1,0 +1,132 @@
+{
+  "orders": [
+    {
+      "buyerAddress": {
+        "buyerCountry": "buyerCountry-value",
+        "buyerPostcode": "buyerPostcode-value",
+        "buyerState": "buyerState-value"
+      },
+      "createTime": "2026-01-02T03:04:05.670Z",
+      "developerRevenueInBuyerCurrency": {
+        "currencyCode": "currencyCode-value",
+        "nanos": 7,
+        "units": "42"
+      },
+      "lastEventTime": "2026-01-02T03:04:05.670Z",
+      "lineItems": [
+        {
+          "listingPrice": {
+            "currencyCode": "currencyCode-value",
+            "nanos": 7,
+            "units": "42"
+          },
+          "oneTimePurchaseDetails": {
+            "offerId": "offerId-value",
+            "preorderDetails": {},
+            "purchaseOptionId": "purchaseOptionId-value",
+            "quantity": 7,
+            "rentalDetails": {}
+          },
+          "paidAppDetails": {},
+          "productId": "productId-value",
+          "productTitle": "productTitle-value",
+          "subscriptionDetails": {
+            "basePlanId": "basePlanId-value",
+            "offerId": "offerId-value",
+            "offerPhase": "BASE",
+            "offerPhaseDetails": {
+              "baseDetails": {},
+              "freeTrialDetails": {},
+              "introductoryPriceDetails": {},
+              "prorationPeriodDetails": {
+                "originalOfferPhase": "BASE"
+              }
+            },
+            "servicePeriodEndTime": "2026-01-02T03:04:05.670Z",
+            "servicePeriodStartTime": "2026-01-02T03:04:05.670Z"
+          },
+          "tax": {
+            "currencyCode": "currencyCode-value",
+            "nanos": 7,
+            "units": "42"
+          },
+          "total": {
+            "currencyCode": "currencyCode-value",
+            "nanos": 7,
+            "units": "42"
+          }
+        }
+      ],
+      "orderDetails": {
+        "taxInclusive": true
+      },
+      "orderHistory": {
+        "cancellationEvent": {
+          "eventTime": "2026-01-02T03:04:05.670Z"
+        },
+        "partialRefundEvents": [
+          {
+            "createTime": "2026-01-02T03:04:05.670Z",
+            "processTime": "2026-01-02T03:04:05.670Z",
+            "refundDetails": {
+              "tax": {
+                "currencyCode": "currencyCode-value",
+                "nanos": 7,
+                "units": "42"
+              },
+              "total": {
+                "currencyCode": "currencyCode-value",
+                "nanos": 7,
+                "units": "42"
+              }
+            },
+            "state": "PENDING"
+          }
+        ],
+        "processedEvent": {
+          "eventTime": "2026-01-02T03:04:05.670Z"
+        },
+        "refundEvent": {
+          "eventTime": "2026-01-02T03:04:05.670Z",
+          "refundDetails": {
+            "tax": {
+              "currencyCode": "currencyCode-value",
+              "nanos": 7,
+              "units": "42"
+            },
+            "total": {
+              "currencyCode": "currencyCode-value",
+              "nanos": 7,
+              "units": "42"
+            }
+          },
+          "refundReason": "OTHER"
+        }
+      },
+      "orderId": "orderId-value",
+      "pointsDetails": {
+        "pointsCouponValue": {
+          "currencyCode": "currencyCode-value",
+          "nanos": 7,
+          "units": "42"
+        },
+        "pointsDiscountRateMicros": "42",
+        "pointsOfferId": "pointsOfferId-value",
+        "pointsSpent": "42"
+      },
+      "purchaseToken": "purchaseToken-value",
+      "salesChannel": "IN_APP",
+      "state": "PENDING",
+      "tax": {
+        "currencyCode": "currencyCode-value",
+        "nanos": 7,
+        "units": "42"
+      },
+      "total": {
+        "currencyCode": "currencyCode-value",
+        "nanos": 7,
+        "units": "42"
+      }
+    }
+  ]
+}
