@@ -1,0 +1,88 @@
+name: Test app
+
+# Builds the Android app whose purchases tools/live-check checks the crate
+# against. A pull request that touches the app builds it. A run started by
+# hand also signs it, for Google Play and for a device.
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Version code of the build. Google Play takes each one once.
+        type: string
+        default: "1"
+  pull_request:
+    paths:
+      - tools/test-app/**
+      - .github/workflows/test-app.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tools/test-app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+      - run: gradle --no-daemon assembleDebug
+
+  signed:
+    name: signed builds
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Holds the key the builds are signed with.
+    environment: live-check
+    defaults:
+      run:
+        working-directory: tools/test-app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+      # Gradle reads a variable named ORG_GRADLE_PROJECT_x as the property x.
+      - name: Bundle for Google Play and build for a device
+        env:
+          KEYSTORE: ${{ secrets.TEST_APP_KEYSTORE }}
+          ORG_GRADLE_PROJECT_keystorePassword: ${{ secrets.TEST_APP_KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_keyAlias: ${{ secrets.TEST_APP_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_keyPassword: ${{ secrets.TEST_APP_KEY_PASSWORD }}
+          ORG_GRADLE_PROJECT_applicationId: ${{ vars.TEST_APP_ID }}
+          ORG_GRADLE_PROJECT_versionCode: ${{ inputs.version_code }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$ORG_GRADLE_PROJECT_applicationId" ]; then
+            echo "The keystore or the application ID is not set."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          export ORG_GRADLE_PROJECT_keystoreFile="$RUNNER_TEMP/upload.jks"
+          gradle --no-daemon bundleRelease assembleDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-app
+          path: |
+            tools/test-app/build/outputs/bundle/release/*.aab
+            tools/test-app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7

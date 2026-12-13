@@ -1,0 +1,96 @@
+name: Live check
+
+# Runs the crate against the real Google Play Developer API, with the
+# purchases of a test app. It is started by hand, because the purchases are
+# made by hand. tools/live-check says what it checks and what it prints.
+on:
+  workflow_dispatch:
+    # Choices only: whatever is typed into an input can be read by everyone.
+    inputs:
+      mode:
+        description: What to do
+        type: choice
+        default: inspect
+        options: [inspect, watch, act]
+      minutes:
+        description: "watch: how many minutes to keep pulling notifications"
+        type: choice
+        default: "20"
+        options: ["5", "10", "20", "30", "60", "120", "300"]
+      action:
+        description: "act: the change to make to the purchase that the secret GPB_ACT_PURCHASE names"
+        type: choice
+        default: cancel
+        options: [cancel, revoke, defer, refund, refund-and-revoke]
+      acknowledge:
+        description: "inspect and watch: acknowledge the purchases that need it"
+        type: boolean
+        default: false
+
+# One run at a time: two would take the notifications from each other.
+concurrency:
+  group: live-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  live-check:
+    name: live check
+    runs-on: ubuntu-latest
+    # The longest watch, and the build before it.
+    timeout-minutes: 330
+    # Holds the secrets, and can ask for an approval before each run.
+    environment: live-check
+    defaults:
+      run:
+        working-directory: tools/live-check
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/live-check
+      - run: cargo build --locked
+      # The checker is started without cargo, which prints what it runs, and
+      # the inputs reach it as variables, not as text of a script. Each mode
+      # is a step of its own, so that each is given the settings it reads
+      # and no others.
+      - name: Inspect
+        if: inputs.mode == 'inspect'
+        env:
+          GPB_PACKAGE_NAME: ${{ secrets.GPB_PACKAGE_NAME }}
+          GPB_SERVICE_ACCOUNT_KEY: ${{ secrets.GPB_SERVICE_ACCOUNT_KEY }}
+          GPB_PUBSUB_SUBSCRIPTION: ${{ secrets.GPB_PUBSUB_SUBSCRIPTION }}
+          GPB_CONSUME: ${{ vars.GPB_CONSUME }}
+          GPB_ACKNOWLEDGE: ${{ inputs.acknowledge }}
+        run: target/debug/live-check inspect
+      - name: Watch
+        if: inputs.mode == 'watch'
+        env:
+          GPB_PACKAGE_NAME: ${{ secrets.GPB_PACKAGE_NAME }}
+          GPB_SERVICE_ACCOUNT_KEY: ${{ secrets.GPB_SERVICE_ACCOUNT_KEY }}
+          GPB_PUBSUB_SUBSCRIPTION: ${{ secrets.GPB_PUBSUB_SUBSCRIPTION }}
+          GPB_CONSUME: ${{ vars.GPB_CONSUME }}
+          GPB_ACKNOWLEDGE: ${{ inputs.acknowledge }}
+          MINUTES: ${{ inputs.minutes }}
+        run: target/debug/live-check watch "$MINUTES"
+      # The purchase to change is a secret of the environment. It is read
+      # when this step starts: set it, start the run, and let the run end
+      # before naming another purchase. The run prints the fingerprint of
+      # the purchase it fetched. act refuses to run with acknowledge, and
+      # is not given the standing list of products to consume.
+      - name: Act
+        if: inputs.mode == 'act'
+        env:
+          GPB_PACKAGE_NAME: ${{ secrets.GPB_PACKAGE_NAME }}
+          GPB_SERVICE_ACCOUNT_KEY: ${{ secrets.GPB_SERVICE_ACCOUNT_KEY }}
+          GPB_PUBSUB_SUBSCRIPTION: ${{ secrets.GPB_PUBSUB_SUBSCRIPTION }}
+          GPB_ACT_PURCHASE: ${{ secrets.GPB_ACT_PURCHASE }}
+          GPB_ACKNOWLEDGE: ${{ inputs.acknowledge }}
+          ACTION: ${{ inputs.action }}
+        run: target/debug/live-check act "$ACTION"
