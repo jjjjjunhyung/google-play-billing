@@ -267,8 +267,7 @@ misses does not go unnoticed.
 
 The types are checked against Google's description of the API, and the client
 against a mock of it. The error handling of the client has also run against
-the real API. What the API answers to valid credentials has not been checked
-against live purchases yet, so reports from real use are welcome.
+the real API.
 
 ## Minimum supported Rust version
 
