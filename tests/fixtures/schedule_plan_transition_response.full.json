@@ -1,0 +1,16 @@
+{
+  "planTransitionDetails": {
+    "basePlanId": "basePlanId-value",
+    "offerId": "offerId-value",
+    "productId": "productId-value",
+    "transitionInfo": {
+      "expectedTransitionTime": "2026-01-02T03:04:05.670Z",
+      "price": {
+        "currencyCode": "currencyCode-value",
+        "nanos": 7,
+        "units": "42"
+      },
+      "transitionState": "SCHEDULED"
+    }
+  }
+}

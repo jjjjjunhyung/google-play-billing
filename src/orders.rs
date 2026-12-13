@@ -12,10 +12,15 @@
 //! schema it mirrors. Fields that are absent, fields the crate does not know
 //! and times are handled as in [`purchases`](crate::purchases).
 //!
+//! [`OrdersReviewRefundRequest`] is what Google Play is told about a
+//! chargeback it asks the developer to review.
+//!
 //! # Logging
 //!
-//! An order holds the purchase token and the buyer's address. The `Debug`
-//! output of an order contains them, so keep it out of your logs.
+//! An order holds the purchase token and the buyer's address. A refund
+//! review holds the refund token and, in its usage events, the user's IP
+//! address, location and account IDs. The `Debug` output of either contains
+//! them, so keep it out of your logs.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -465,6 +470,153 @@ pub struct PointsDetails {
         skip_serializing_if = "Option::is_none"
     )]
     pub points_spent: Option<i64>,
+}
+
+/// What the developer tells Google Play about a chargeback under review: the
+/// body of `orders.reviewrefund`.
+///
+/// Google Play asks for it with a pending refund review notification, which
+/// carries the token the request has to hold.
+///
+/// ```
+/// use google_play_billing::orders::{
+///     ConsumptionUsageEvent, OrdersReviewRefundRequest, RefundPreference,
+/// };
+///
+/// let mut download = ConsumptionUsageEvent::default();
+/// download.consumption_time = Some("2026-12-01T09:30:00Z".parse().unwrap());
+/// download.consumption_item_description = Some("Downloaded the album".to_owned());
+///
+/// let request = OrdersReviewRefundRequest::new("refund-token", RefundPreference::Decline)
+///     .with_consumption_percentage_milliunits(100_000)
+///     .with_consumption_usage_events(vec![download]);
+/// assert_eq!(request.consumption_usage_events.len(), 1);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct OrdersReviewRefundRequest {
+    /// The token of the pending refund review notification. Google Play
+    /// requires it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_refund_token: Option<String>,
+    /// Whether the developer would have Google Play grant the refund.
+    /// Google Play requires one.
+    #[serde(skip_serializing_if = "is_default")]
+    pub refund_preference: RefundPreference,
+    /// Whether the user got a free sample, a trial or a description of what
+    /// the product does before buying. Google Play requires the member, so
+    /// it is always written.
+    pub sample_content_provided: bool,
+    /// How much of the purchase the user has consumed, in thousandths of a
+    /// percent: from 0 to 100,000, where 45,200 is 45.2%. Not needed for a
+    /// paid app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumption_percentage_milliunits: Option<i32>,
+    /// The times the user consumed or used what was bought. Google Play
+    /// takes up to 1000 of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub consumption_usage_events: Vec<ConsumptionUsageEvent>,
+}
+
+impl OrdersReviewRefundRequest {
+    /// A review for the notification that carried `pending_refund_token`,
+    /// which says that no sample was provided and lists no usage.
+    pub fn new(
+        pending_refund_token: impl Into<String>,
+        refund_preference: RefundPreference,
+    ) -> Self {
+        Self {
+            pending_refund_token: Some(pending_refund_token.into()),
+            refund_preference,
+            ..Self::default()
+        }
+    }
+
+    /// Says that the user got a free sample, a trial or a description of
+    /// what the product does before buying.
+    pub fn with_sample_content_provided(mut self) -> Self {
+        self.sample_content_provided = true;
+        self
+    }
+
+    /// Says how much of the purchase the user has consumed, in thousandths
+    /// of a percent.
+    pub fn with_consumption_percentage_milliunits(mut self, milliunits: i32) -> Self {
+        self.consumption_percentage_milliunits = Some(milliunits);
+        self
+    }
+
+    /// Lists the times the user consumed or used what was bought.
+    pub fn with_consumption_usage_events(mut self, events: Vec<ConsumptionUsageEvent>) -> Self {
+        self.consumption_usage_events = events;
+        self
+    }
+}
+
+string_enum! {
+    /// Whether the developer would have Google Play grant a refund.
+    pub enum RefundPreference {
+        /// Not specified.
+        Unspecified => "REFUND_PREFERENCE_UNSPECIFIED",
+        /// The refund should be declined.
+        Decline => "DECLINE",
+        /// The refund should be granted in full.
+        Approve => "APPROVE",
+        /// The developer has no preference.
+        Neutral => "NEUTRAL",
+    }
+}
+
+/// One time the user consumed or used what was bought.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ConsumptionUsageEvent {
+    /// When the user consumed, used, downloaded, opened or streamed the
+    /// content.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::serde_util::google_datetime"
+    )]
+    pub consumption_time: Option<Timestamp>,
+    /// What was consumed, in the developer's own words. Up to 5000
+    /// characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumption_item_description: Option<String>,
+    /// The IP address the content was consumed from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip_address: Option<String>,
+    /// Where the content was consumed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<CoarseLocation>,
+    /// The obfuscated ID of the user's account in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_account_id: Option<String>,
+    /// The obfuscated ID of the user's profile in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_profile_id: Option<String>,
+}
+
+/// Roughly where content was consumed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct CoarseLocation {
+    /// CLDR region code of the country or region, for example `CH` for
+    /// Switzerland. Google Play requires it in a location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_code: Option<String>,
+    /// The highest subdivision that postal addresses of the country use,
+    /// such as a state or a province.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub administrative_area: Option<String>,
+    /// The city or town.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locality: Option<String>,
+    /// A part of the city or town, such as a neighbourhood or a district.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sublocality: Option<String>,
 }
 
 /// The body of an `orders.batchGet` response.

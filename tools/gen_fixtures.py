@@ -30,6 +30,14 @@ ROOTS = {
     "BatchGetOrdersResponse": "batch_get_orders_response.full.json",
     "CancelSubscriptionPurchaseRequest": "cancel_subscription_purchase_request.full.json",
     "RevokeSubscriptionPurchaseRequest": "revoke_subscription_purchase_request.full.json",
+    "DeferSubscriptionPurchaseRequest": "defer_subscription_purchase_request.full.json",
+    "DeferSubscriptionPurchaseResponse": "defer_subscription_purchase_response.full.json",
+    "SchedulePlanTransitionRequest": "schedule_plan_transition_request.full.json",
+    "SchedulePlanTransitionResponse": "schedule_plan_transition_response.full.json",
+    "CancelPlanTransitionRequest": "cancel_plan_transition_request.full.json",
+    "ActivateOfferTargetingRequest": "activate_offer_targeting_request.full.json",
+    "DeactivateOfferTargetingRequest": "deactivate_offer_targeting_request.full.json",
+    "OrdersReviewRefundRequest": "orders_review_refund_request.full.json",
 }
 OUT_DIR = pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
@@ -65,6 +73,9 @@ def sample(schemas, node, name):
             return "2026-01-02T03:04:05.670Z"
         if value_format in ("int64", "uint64"):
             return "42"
+        if value_format == "google-duration":
+            # A trailing zero here too.
+            return "42.670s"
         if value_format is not None:
             raise SystemExit(f"unhandled string format {value_format!r} on {name}")
         return f"{name}-value"

@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an order, with or without revoking what was bought.
 - `orders` module: the order resource of the Google Play Developer API
   (revision 20261210).
+- `client`: `Subscriptions::defer` puts off the renewal of a subscription
+  purchase, with a `DeferralContext` of the `purchases` module, and answers
+  with the new expiry times.
+- `client`: `Subscriptions::schedule_plan_transition` and
+  `Subscriptions::cancel_plan_transition` schedule and cancel the move of a
+  subscription item to the transition target of its plan.
+- `client`: `Subscriptions::activate_offer_targeting` and
+  `Subscriptions::deactivate_offer_targeting` make a retention offer
+  available to the user of one subscription purchase, and take it back.
+- `client`: `Orders::review_refund` tells Google Play what the developer
+  makes of a chargeback under review, with an `OrdersReviewRefundRequest` of
+  the `orders` module. The refund token is kept out of its errors.
 
 ### Changed
 

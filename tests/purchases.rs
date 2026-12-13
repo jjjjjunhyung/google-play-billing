@@ -5,17 +5,21 @@
 //! What else there is to say about orders is in `tests/orders.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use google_play_billing::Timestamp;
 use google_play_billing::orders::{
-    OfferPhase, Order, OrderState, PartialRefundState, RefundReason, SalesChannel,
+    OfferPhase, Order, OrderState, OrdersReviewRefundRequest, PartialRefundState, RefundPreference,
+    RefundReason, SalesChannel,
 };
 use google_play_billing::purchases::{
-    AcknowledgementState, CancelSurveyReason, CancellationContext, CancellationType,
-    ConsumptionState, FopType, Money, OriginalOfferPhaseType, PriceChangeMode, PriceChangeState,
+    AcknowledgementState, CancelPlanTransitionRequest, CancelSurveyReason, CancellationContext,
+    CancellationType, ConsumptionState, DeferSubscriptionPurchaseResponse, DeferralContext,
+    FopType, Money, OriginalOfferPhaseType, PriceChangeMode, PriceChangeState,
     PriceStepUpConsentState, ProductPurchaseV2, PurchaseState, ReplacementMode, RevocationContext,
-    SubscriptionPurchaseV2, SubscriptionState, TransitionState, VoidedPurchase,
-    VoidedPurchasesListResponse, VoidedReason, VoidedSource,
+    SchedulePlanTransitionRequest, SchedulePlanTransitionResponse, SubscriptionPurchaseV2,
+    SubscriptionState, TransitionState, VoidedPurchase, VoidedPurchasesListResponse, VoidedReason,
+    VoidedSource,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -116,6 +120,33 @@ fn models_every_field_of_the_contexts_of_a_cancellation_and_a_revocation() {
     ));
 }
 
+#[test]
+fn models_every_field_of_a_deferral_and_of_a_plan_transition() {
+    assert_models_every_field_of::<DeferralContext>(member(
+        include_str!("fixtures/defer_subscription_purchase_request.full.json"),
+        "deferralContext",
+    ));
+    assert_models_every_field::<DeferSubscriptionPurchaseResponse>(include_str!(
+        "fixtures/defer_subscription_purchase_response.full.json"
+    ));
+    assert_models_every_field::<SchedulePlanTransitionRequest>(include_str!(
+        "fixtures/schedule_plan_transition_request.full.json"
+    ));
+    assert_models_every_field::<SchedulePlanTransitionResponse>(include_str!(
+        "fixtures/schedule_plan_transition_response.full.json"
+    ));
+    assert_models_every_field::<CancelPlanTransitionRequest>(include_str!(
+        "fixtures/cancel_plan_transition_request.full.json"
+    ));
+}
+
+#[test]
+fn models_every_field_of_orders_review_refund_request() {
+    assert_models_every_field::<OrdersReviewRefundRequest>(include_str!(
+        "fixtures/orders_review_refund_request.full.json"
+    ));
+}
+
 /// The round trip above passes for a constant that parses to `Unknown`, so
 /// this checks the constants themselves: each one the discovery document
 /// lists has a named variant, and no enum field of the document is skipped.
@@ -163,6 +194,7 @@ fn names_every_constant_of_every_enum_field() {
     check!("PartialRefundEvent.state" => PartialRefundState);
     check!("SubscriptionDetails.offerPhase" => OfferPhase);
     check!("ProrationPeriodDetails.originalOfferPhase" => OfferPhase);
+    check!("OrdersReviewRefundRequest.refundPreference" => RefundPreference);
 
     assert!(
         unchecked.is_empty(),
@@ -274,6 +306,28 @@ fn reads_the_enum_fields_of_a_response_into_named_variants() {
     assert_eq!(
         context.cancellation_type,
         CancellationType::UserRequestedStopRenewals
+    );
+
+    let review: OrdersReviewRefundRequest = serde_json::from_str(include_str!(
+        "fixtures/orders_review_refund_request.full.json"
+    ))
+    .unwrap();
+    let scheduled: SchedulePlanTransitionResponse = serde_json::from_str(include_str!(
+        "fixtures/schedule_plan_transition_response.full.json"
+    ))
+    .unwrap();
+
+    assert_eq!(review.refund_preference, RefundPreference::Decline);
+    assert_eq!(
+        scheduled
+            .plan_transition_details
+            .as_ref()
+            .unwrap()
+            .transition_info
+            .as_ref()
+            .unwrap()
+            .transition_state,
+        TransitionState::Scheduled
     );
 }
 
@@ -815,4 +869,130 @@ fn revocation_context_names_one_kind_of_refund() {
     for (context, expected) in cases {
         assert_eq!(serde_json::to_value(&context).unwrap(), expected);
     }
+}
+
+fn deferral(duration: &str) -> Result<DeferralContext, serde_json::Error> {
+    serde_json::from_value(json!({ "deferDuration": duration }))
+}
+
+#[test]
+fn reads_a_deferral_duration_in_seconds_with_up_to_nine_fractional_digits() {
+    for (text, expected) in [
+        ("604800s", Duration::from_secs(604_800)),
+        ("0s", Duration::ZERO),
+        ("3.5s", Duration::from_millis(3_500)),
+        ("3.500s", Duration::from_millis(3_500)),
+        ("0.000001s", Duration::from_micros(1)),
+        ("3.000000001s", Duration::new(3, 1)),
+        ("18446744073709551615.999999999s", Duration::MAX),
+    ] {
+        assert_eq!(
+            deferral(text).unwrap().defer_duration,
+            Some(expected),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn refuses_a_deferral_duration_that_is_not_one() {
+    for text in [
+        "",
+        "s",
+        "3",
+        "3.5",
+        "3.s",
+        ".5s",
+        "-3s",
+        "+3s",
+        "3 s",
+        " 3s",
+        "3s ",
+        "3S",
+        "1e3s",
+        "3.0000000001s",
+        "18446744073709551616s",
+    ] {
+        assert!(deferral(text).is_err(), "{text:?}");
+    }
+    assert!(serde_json::from_value::<DeferralContext>(json!({ "deferDuration": 3 })).is_err());
+}
+
+#[test]
+fn writes_a_deferral_duration_the_way_google_does() {
+    // In seconds, with no fractional digits or with three, six or nine.
+    for (duration, written) in [
+        (Duration::from_secs(604_800), "604800s"),
+        (Duration::ZERO, "0s"),
+        (Duration::from_millis(3_500), "3.500s"),
+        (Duration::from_millis(42_670), "42.670s"),
+        (Duration::from_micros(1), "0.000001s"),
+        (Duration::new(3, 1), "3.000000001s"),
+    ] {
+        let context = DeferralContext::new(duration, "etag-1");
+
+        assert_eq!(
+            serde_json::to_value(&context).unwrap(),
+            json!({ "deferDuration": written, "etag": "etag-1" }),
+            "{duration:?}"
+        );
+    }
+}
+
+#[test]
+fn deferral_is_a_dry_run_only_when_asked_to_be() {
+    let a_week = Duration::from_secs(604_800);
+    let for_real = DeferralContext::new(a_week, "etag-1");
+    let dry_run = for_real.clone().dry_run();
+    let absent: DeferralContext = serde_json::from_value(json!({})).unwrap();
+
+    assert!(!for_real.validate_only);
+    assert_eq!(
+        serde_json::to_value(&dry_run).unwrap(),
+        json!({ "deferDuration": "604800s", "etag": "etag-1", "validateOnly": true })
+    );
+    assert_eq!(absent, DeferralContext::default());
+    assert_eq!(absent.defer_duration, None);
+    assert_eq!(serde_json::to_value(&absent).unwrap(), json!({}));
+}
+
+#[test]
+fn plan_transition_request_names_one_mode() {
+    let earliest = time("2027-03-01T00:00:00Z");
+    let tentative = SchedulePlanTransitionRequest::tentative("student_plan", earliest);
+    let definite =
+        SchedulePlanTransitionRequest::definite("student_plan", earliest).with_etag("etag-1");
+
+    assert_eq!(
+        serde_json::to_value(&tentative).unwrap(),
+        json!({
+            "productId": "student_plan",
+            "earliestTransitionEffectiveTime": "2027-03-01T00:00:00Z",
+            "tentativeTransition": {}
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&definite).unwrap(),
+        json!({
+            "productId": "student_plan",
+            "earliestTransitionEffectiveTime": "2027-03-01T00:00:00Z",
+            "definiteTransition": {},
+            "etag": "etag-1"
+        })
+    );
+}
+
+#[test]
+fn plan_transition_is_cancelled_by_product_id() {
+    let plain = CancelPlanTransitionRequest::new("student_plan");
+    let guarded = plain.clone().with_etag("etag-1");
+
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({ "productId": "student_plan" })
+    );
+    assert_eq!(
+        serde_json::to_value(&guarded).unwrap(),
+        json!({ "productId": "student_plan", "etag": "etag-1" })
+    );
 }

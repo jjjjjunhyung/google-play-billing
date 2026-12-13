@@ -12,17 +12,18 @@
 //! - [`purchases`]: the subscription and one-time product purchase resources
 //!   of the Google Play Developer API, with the checks a backend needs: does
 //!   the purchase give access, does it still need to be acknowledged. Also
-//!   the list of voided purchases, and what Google Play is told to cancel or
-//!   revoke a subscription.
+//!   the list of voided purchases, and what Google Play is told to change a
+//!   subscription.
 //! - [`orders`]: the order resource, which says what was paid for a purchase
-//!   and what was refunded.
+//!   and what was refunded, and what Google Play is told about a chargeback
+//!   under review.
 #![cfg_attr(
     feature = "client",
-    doc = "- [`client`]: an HTTP client that fetches those resources, acknowledges or consumes purchases, cancels or revokes subscriptions and refunds orders."
+    doc = "- [`client`]: an HTTP client that fetches those resources, acknowledges or consumes purchases, changes subscriptions and refunds orders."
 )]
 #![cfg_attr(
     not(feature = "client"),
-    doc = "- `client`, behind the feature of the same name: an HTTP client that fetches those resources, acknowledges or consumes purchases, cancels or revokes subscriptions and refunds orders."
+    doc = "- `client`, behind the feature of the same name: an HTTP client that fetches those resources, acknowledges or consumes purchases, changes subscriptions and refunds orders."
 )]
 //!
 //! A notification says only that a purchase changed, so the parts are used

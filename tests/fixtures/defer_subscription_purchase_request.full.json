@@ -1,0 +1,7 @@
+{
+  "deferralContext": {
+    "deferDuration": "42.670s",
+    "etag": "etag-value",
+    "validateOnly": true
+  }
+}

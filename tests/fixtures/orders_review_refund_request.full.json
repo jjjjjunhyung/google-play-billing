@@ -1,0 +1,21 @@
+{
+  "consumptionPercentageMilliunits": 7,
+  "consumptionUsageEvents": [
+    {
+      "consumptionItemDescription": "consumptionItemDescription-value",
+      "consumptionTime": "2026-01-02T03:04:05.670Z",
+      "ipAddress": "ipAddress-value",
+      "location": {
+        "administrativeArea": "administrativeArea-value",
+        "locality": "locality-value",
+        "regionCode": "regionCode-value",
+        "sublocality": "sublocality-value"
+      },
+      "obfuscatedAccountId": "obfuscatedAccountId-value",
+      "obfuscatedProfileId": "obfuscatedProfileId-value"
+    }
+  ],
+  "pendingRefundToken": "pendingRefundToken-value",
+  "refundPreference": "DECLINE",
+  "sampleContentProvided": true
+}

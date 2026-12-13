@@ -52,6 +52,7 @@ const NAMES: &[&str] = &[
     "installmentDetails",
     "introductoryPrice",
     "introductoryPriceDetails",
+    "itemExpiryTimeDetails",
     "itemReplacement",
     "kind",
     "lastEventTime",
@@ -196,11 +197,13 @@ mod tests {
     /// name the same members, no more and no fewer.
     #[test]
     fn names_the_members_of_the_fixtures() {
-        let fixtures: [Value; 4] = [
+        let fixtures: [Value; 6] = [
             include_str!("../../tests/fixtures/subscription_purchase_v2.full.json"),
             include_str!("../../tests/fixtures/product_purchase_v2.full.json"),
             include_str!("../../tests/fixtures/voided_purchases_list_response.full.json"),
             include_str!("../../tests/fixtures/batch_get_orders_response.full.json"),
+            include_str!("../../tests/fixtures/defer_subscription_purchase_response.full.json"),
+            include_str!("../../tests/fixtures/schedule_plan_transition_response.full.json"),
         ]
         .map(|fixture| serde_json::from_str(fixture).unwrap());
         let mut in_the_fixtures = BTreeSet::new();

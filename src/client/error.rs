@@ -9,6 +9,9 @@ use crate::BoxError;
 /// What stands in an error for a purchase token the server echoed.
 const PURCHASE_TOKEN: &str = "[purchase token]";
 
+/// What stands in an error for a refund token the server echoed.
+const REFUND_TOKEN: &str = "[refund token]";
+
 /// What stands in an error for an access token the server echoed.
 const ACCESS_TOKEN: &str = "[access token]";
 
@@ -30,11 +33,17 @@ const MOST_COMPARISONS: usize = 100_000;
 
 /// An error from the [`Client`](super::Client).
 ///
-/// The purchase token and the access token of the request are kept out of
-/// the messages. Request URLs are stripped from transport errors. Where the
-/// answer of a server repeats one of the tokens, as a proxy may do when it
-/// quotes the request, the token is blotted out, whether it is written as it
-/// was given or percent-encoded, once or twice.
+/// The tokens of the request are kept out of the messages: the access token,
+/// and the purchase token or, for a refund review, the refund token. Request
+/// URLs are stripped from transport errors. Where the answer of a server
+/// repeats one of the tokens, as a proxy may do when it quotes the request,
+/// the token is blotted out, whether it is written as it was given or
+/// percent-encoded, once or twice. A refund token travels in the body of its
+/// request, so it is also blotted out the way the JSON of the body spells
+/// it, and the way JSON spells that once more, as when a server quotes the
+/// body inside a JSON text of its own. There is no telling how else a server
+/// may write a body it repeats, so an answer to a refund review that is not
+/// in Google's error format is not quoted at all.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -145,17 +154,18 @@ fn member_path(path: &serde_path_to_error::Path) -> String {
 
 /// An error status answered by the Google Play Developer API.
 ///
-/// The texts are the ones the server sent, with two changes. The purchase
-/// token and the access token of the request are blotted out of them, and a
-/// text longer than 1024 bytes is cut. A response that would take too much
-/// work to search for the tokens loses the texts that were not searched.
+/// The texts are the ones the server sent, with two changes. The tokens of
+/// the request are blotted out of them, and a text longer than 1024 bytes is
+/// cut. A response that would take too much work to search for the tokens
+/// loses the texts that were not searched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ApiError {
     /// HTTP status code of the response.
     pub status: u16,
     /// The message Google sent. If the body was not in Google's error format,
-    /// the beginning of the body.
+    /// the beginning of the body, or nothing if the request was a refund
+    /// review.
     pub message: String,
     /// Google's name for the status, such as `NOT_FOUND`, if the body had one.
     pub status_name: Option<String>,
@@ -207,16 +217,21 @@ impl ApiError {
         const EXCERPT_CHARS: usize = 200;
 
         let Ok(Envelope { error }) = serde_json::from_slice::<Envelope>(body) else {
-            return Self {
-                status,
+            let message = if blotter.quotes_other_formats {
                 // Blotted out before the cut to the excerpt, which could
                 // leave the head of a token behind.
-                message: blotter
+                blotter
                     .blot(&String::from_utf8_lossy(body))
                     .trim()
                     .chars()
                     .take(EXCERPT_CHARS)
-                    .collect(),
+                    .collect()
+            } else {
+                String::new()
+            };
+            return Self {
+                status,
+                message,
                 status_name: None,
                 reasons: Vec::new(),
             };
@@ -246,8 +261,26 @@ impl ApiError {
     }
 }
 
+/// What a request carries, besides the access token, that the texts of its
+/// response must not repeat.
+#[derive(Clone, Copy)]
+pub(crate) enum Secret<'a> {
+    /// Nothing.
+    None,
+    /// The purchase token in the path.
+    PurchaseToken(&'a str),
+    /// The refund token in the body of a refund review: as it is, as the
+    /// JSON of the body spells it, and as JSON spells that once more. A
+    /// server that quotes the body repeats the token in the second way, and
+    /// one that quotes it inside a JSON text of its own in the third.
+    RefundToken {
+        token: &'a str,
+        in_json: [&'a str; 2],
+    },
+}
+
 /// Blots what a request carried out of the texts of its response: the
-/// purchase token and the access token.
+/// purchase token or the refund token, and the access token.
 ///
 /// A token is replaced wherever a text spells it: as it is, or with any of
 /// its bytes percent-encoded, with hex digits in either case, also when the
@@ -265,9 +298,15 @@ impl ApiError {
 /// [`KEPT_BYTES`], and after [`MOST_COMPARISONS`] the search is given up.
 /// What was not searched by then is left out rather than kept unsearched.
 pub(crate) struct Blotter<'a> {
-    tokens: [Token<'a>; 2],
+    tokens: [Token<'a>; 4],
     comparisons_left: usize,
     gave_up: bool,
+    /// Whether a body that is not in Google's error format is quoted. A
+    /// token that went out in the path comes back as a URL spells it. One
+    /// that went out in the body can come back in whatever way a server
+    /// writes a body it repeats, and only Google's format is read back into
+    /// the text the server meant.
+    quotes_other_formats: bool,
 }
 
 /// A token of the request, and what is written in its place.
@@ -281,13 +320,34 @@ struct Token<'a> {
 struct GaveUp;
 
 impl<'a> Blotter<'a> {
+    #[cfg(test)]
     pub(crate) fn new(purchase_token: &'a str, access_token: &'a str) -> Self {
+        Self::for_request(Secret::PurchaseToken(purchase_token), access_token)
+    }
+
+    pub(crate) fn for_request(secret: Secret<'a>, access_token: &'a str) -> Self {
+        let quotes_other_formats = !matches!(secret, Secret::RefundToken { .. });
+        // An empty token is spelled nowhere, and is not searched for.
+        let (spellings, stand_in) = match secret {
+            Secret::None => (["", "", ""], PURCHASE_TOKEN),
+            Secret::PurchaseToken(token) => ([token, "", ""], PURCHASE_TOKEN),
+            // A token JSON leaves as it is has one spelling only.
+            Secret::RefundToken { token, in_json } if in_json[0] == token => {
+                ([token, "", ""], REFUND_TOKEN)
+            }
+            Secret::RefundToken { token, in_json } => {
+                ([token, in_json[0], in_json[1]], REFUND_TOKEN)
+            }
+        };
+        let secret = |text: &'a str| Token {
+            text: text.as_bytes(),
+            stand_in,
+        };
         Self {
             tokens: [
-                Token {
-                    text: purchase_token.as_bytes(),
-                    stand_in: PURCHASE_TOKEN,
-                },
+                secret(spellings[0]),
+                secret(spellings[1]),
+                secret(spellings[2]),
                 Token {
                     text: access_token.as_bytes(),
                     stand_in: ACCESS_TOKEN,
@@ -295,6 +355,7 @@ impl<'a> Blotter<'a> {
             ],
             comparisons_left: MOST_COMPARISONS,
             gave_up: false,
+            quotes_other_formats,
         }
     }
 
@@ -477,7 +538,10 @@ struct Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACCESS_TOKEN, Blotter, KEPT_BYTES, PURCHASE_TOKEN as BLOTTED_OUT};
+    use super::{
+        ACCESS_TOKEN, ApiError, Blotter, KEPT_BYTES, PURCHASE_TOKEN as BLOTTED_OUT, REFUND_TOKEN,
+        Secret,
+    };
 
     /// What is left of one text when the purchase token `token` is blotted
     /// out of it.
@@ -500,6 +564,78 @@ mod tests {
                 "GET /tokens/{BLOTTED_OUT} with Authorization: Bearer {ACCESS_TOKEN}, \
                  or {ACCESS_TOKEN}, was refused"
             )
+        );
+    }
+
+    #[test]
+    fn blots_out_a_refund_token_as_it_is_and_as_json_spells_it_once_or_twice() {
+        let secret = Secret::RefundToken {
+            token: r#"R3F"UND\T0K3N"#,
+            in_json: [r#"R3F\"UND\\T0K3N"#, r#"R3F\\\"UND\\\\T0K3N"#],
+        };
+        let mut blotter = Blotter::for_request(secret, "ya29.ACC3SS");
+
+        // The token as it is, as a quoted request body spells it, and as a
+        // JSON text that quotes that body spells it.
+        let kept = blotter
+            .blot(r#"<R3F"UND\T0K3N> <R3F\"UND\\T0K3N> <R3F\\\"UND\\\\T0K3N> <ya29.ACC3SS>"#);
+
+        assert_eq!(
+            kept,
+            format!("<{REFUND_TOKEN}> <{REFUND_TOKEN}> <{REFUND_TOKEN}> <{ACCESS_TOKEN}>")
+        );
+    }
+
+    #[test]
+    fn quotes_a_body_in_another_format_unless_a_token_went_out_in_the_body() {
+        // However the server wrote the token it repeats.
+        let body =
+            br#"{"message":"cannot take {\u0022pendingRefundToken\u0022:\u0022R3F\/UND\u0022}"}"#;
+        let refund_token = Secret::RefundToken {
+            token: "R3F/UND",
+            in_json: ["R3F/UND", "R3F/UND"],
+        };
+
+        let of_a_review =
+            ApiError::from_response(502, body, &mut Blotter::for_request(refund_token, ""));
+        let of_a_fetch = ApiError::from_response(
+            502,
+            b"<html>Bad Gateway</html>",
+            &mut Blotter::for_request(Secret::PurchaseToken("PURCH4SE"), ""),
+        );
+        let of_an_order = ApiError::from_response(
+            502,
+            b"<html>Bad Gateway</html>",
+            &mut Blotter::for_request(Secret::None, ""),
+        );
+
+        assert_eq!(
+            (of_a_review.status, of_a_review.message.as_str()),
+            (502, "")
+        );
+        assert_eq!(of_a_fetch.message, "<html>Bad Gateway</html>");
+        assert_eq!(of_an_order.message, "<html>Bad Gateway</html>");
+    }
+
+    #[test]
+    fn searches_for_one_spelling_of_a_refund_token_that_json_leaves_as_it_is() {
+        let secret = Secret::RefundToken {
+            token: "R3FUND-T0K3N",
+            in_json: ["R3FUND-T0K3N", "R3FUND-T0K3N"],
+        };
+        let mut blotter = Blotter::for_request(secret, "");
+
+        assert_eq!(
+            blotter.blot("the review for R3FUND-T0K3N came too late"),
+            format!("the review for {REFUND_TOKEN} came too late")
+        );
+        assert_eq!(
+            blotter
+                .tokens
+                .iter()
+                .filter(|token| !token.text.is_empty())
+                .count(),
+            1
         );
     }
 
