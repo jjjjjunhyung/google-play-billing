@@ -28,6 +28,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
+      # The client without a transport of its own has code of its own.
+      - run: cargo clippy --all-targets --no-default-features --features client -- -D warnings
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
@@ -43,7 +45,11 @@ jobs:
       - run: cargo test --all-features
       # The parsing half has to build and pass without the client.
       - run: cargo test --no-default-features
+      # The client with no transport of its own, alone and with gcp_auth,
+      # and the client with the reqwest transport and no gcp_auth.
       - run: cargo test --no-default-features --features client
+      - run: cargo test --no-default-features --features gcp-auth
+      - run: cargo test --no-default-features --features reqwest
 
   wasm:
     name: parsing half on wasm32-unknown-unknown

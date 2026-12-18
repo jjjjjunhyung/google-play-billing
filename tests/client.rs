@@ -1,6 +1,7 @@
-//! The client against a local mock of the Google Play Developer API.
+//! The client, with the transport of the `reqwest` feature, against a local
+//! mock of the Google Play Developer API.
 
-#![cfg(feature = "client")]
+#![cfg(feature = "reqwest")]
 
 use std::error::Error as _;
 use std::io::{Read as _, Write as _};
@@ -876,6 +877,82 @@ async fn tells_which_statuses_are_worth_retrying() {
         assert_eq!(api.is_retryable(), retryable, "{status}");
         assert_eq!(api.is_not_found(), status == 404, "{status}");
     }
+}
+
+#[tokio::test]
+async fn passes_on_how_long_google_says_to_wait() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "7")
+                .set_body_string(r#"{"error":{"code":429,"message":"slow down"}}"#),
+        )
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .products()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(api.retry_after, Some(Duration::from_secs(7)));
+}
+
+#[tokio::test]
+async fn tells_a_request_that_found_no_connection() {
+    // A port that was free a moment ago, with nothing listening on it now.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let client = client_for(format!("http://127.0.0.1:{port}"));
+
+    let error = client
+        .app(PACKAGE)
+        .orders()
+        .refund("GPA.1111")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    assert!(error.is_connect(), "{error:?}");
+    assert!(!error.is_timeout(), "{error:?}");
+}
+
+#[tokio::test]
+async fn gives_up_on_a_server_that_takes_too_long() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_string("{}"),
+        )
+        .mount(&server)
+        .await;
+    let client = Client::builder()
+        .token_source(StaticToken::new("test-token"))
+        .base_url(server.uri())
+        .timeout(Duration::from_millis(100))
+        .build()
+        .unwrap();
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("SECRET_PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    assert!(error.is_timeout(), "{error:?}");
+    assert!(!all_text(&error).contains("SECRET_PURCHASE_TOKEN"));
 }
 
 #[tokio::test]
@@ -1776,6 +1853,11 @@ async fn does_not_follow_a_redirect() {
 /// A server that answers its one request with `response`, byte for byte, and
 /// then closes the connection.
 fn server_answering_raw(response: &'static str) -> String {
+    server_answering_raw_then(response, Duration::ZERO)
+}
+
+/// The same, keeping the connection open for `hold` after the answer.
+fn server_answering_raw_then(response: &'static str, hold: Duration) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -1792,6 +1874,7 @@ fn server_answering_raw(response: &'static str) -> String {
             }
         }
         let _ = stream.write_all(response.as_bytes());
+        std::thread::sleep(hold);
     });
     format!("http://{address}")
 }
@@ -1868,6 +1951,36 @@ async fn reports_an_answer_it_needs_that_breaks_off_as_a_transport_error() {
         .unwrap_err();
 
     assert!(matches!(error, Error::Transport(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn takes_a_success_status_for_done_when_the_time_runs_out_on_a_body_it_does_not_need() {
+    // The status line and the head arrive, and then the body stops coming.
+    const STALLED: &str = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{";
+    let client_for_stalled = || {
+        Client::builder()
+            .token_source(StaticToken::new("test-token"))
+            .base_url(server_answering_raw_then(STALLED, Duration::from_secs(5)))
+            .timeout(Duration::from_millis(300))
+            .build()
+            .unwrap()
+    };
+
+    client_for_stalled()
+        .app(PACKAGE)
+        .orders()
+        .refund("GPA.1111")
+        .await
+        .unwrap();
+    let error = client_for_stalled()
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    assert!(error.is_timeout(), "{error:?}");
 }
 
 #[tokio::test]

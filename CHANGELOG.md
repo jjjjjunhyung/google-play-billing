@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `client`: the client sends its requests through a `Transport`, which
+  `ClientBuilder::transport` sets: an HTTP client of the caller's own,
+  middleware that logs, measures or retries requests, or canned responses in
+  tests. The trait takes and gives back the types of the `http` crate, which
+  `client::http` re-exports, and hands back the head of a response with a
+  `ResponseBody` that reads the rest. `ReqwestTransport` is the transport a
+  client uses unless it is given another, and another transport can wrap it.
+- `client`: `Call::raw` hands back the body of an answer as Google sent it,
+  with what the crate makes of it, also when the crate cannot decode it.
+- `client`: `ClientBuilder::token_timeout` limits the time getting an access
+  token may take, 30 seconds unless it says otherwise.
+- `client`: `Error::is_timeout` and `Error::is_connect` tell a request that
+  took too long and one that was not sent because no connection was made.
+- `client`: `ApiError::retry_after` says how long to wait before trying
+  again, read from the `Retry-After` header or from a `RetryInfo` among the
+  details of the error.
+- Feature `reqwest`, on by default: the transport built on `reqwest`.
+
+### Changed
+
+- `client`: the methods that answer with a resource (`Subscriptions::get`,
+  `Subscriptions::defer`, `Subscriptions::schedule_plan_transition`,
+  `Products::get`, `VoidedPurchases::list`, `Orders::get` and
+  `Orders::batch_get`) return a `Call`, which is awaited as before. Code that
+  hands the result to a function that takes a `Future` calls
+  `IntoFuture::into_future` on it first, or takes an `IntoFuture`.
+- `client`: `Error::Transport` holds a `TransportError` instead of a boxed
+  error.
+- `client`: the time limit of `ClientBuilder::timeout` is kept by the
+  client, for the head and the body of a response together, whatever the
+  transport. Getting the access token has a limit of its own where it had
+  none. A limit of more than thirty years is no limit, where such a limit
+  was thirty years.
+- `client`: an access token that an HTTP header cannot hold is an
+  `Error::Auth`, and a request URL that the `http` crate cannot hold an
+  `Error::InvalidArgument`. Both were an `Error::Transport`.
+- Feature `client` no longer brings `reqwest`: turn on `reqwest` for the
+  transport the client had until now. The default features do.
+
 ## [0.1.3] - 2026-12-13
 
 ### Changed

@@ -57,12 +57,18 @@
 //!
 //! # Features
 //!
-//! - `client` (on by default): the HTTP client, built on `reqwest`.
+//! - `client`: the HTTP client. It sends its requests through a transport,
+//!   which the `reqwest` feature provides or the caller writes.
+//! - `reqwest` (on by default): the transport of the client, built on
+//!   `reqwest` with `rustls`. Turns `client` on.
 //! - `gcp-auth` (on by default): access tokens from a service account key or
 //!   from Application Default Credentials, through the `gcp_auth` crate.
+//!   Turns `client` on.
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
-//! That half also builds for `wasm32-unknown-unknown`.
+//! That half also builds for `wasm32-unknown-unknown`. With `client` alone
+//! the crate has no TLS stack either, and sends nothing until it is given a
+//! transport.
 //!
 //! # Compatibility
 //!
@@ -87,7 +93,8 @@ pub use unknown::{UnknownCode, UnknownValue};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-// Compiles the code blocks of the README as doctests. They use the client.
-#[cfg(all(doctest, feature = "gcp-auth"))]
+// Compiles the code blocks of the README as doctests. They use the client,
+// with its transport and with a service account key.
+#[cfg(all(doctest, feature = "reqwest", feature = "gcp-auth"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
