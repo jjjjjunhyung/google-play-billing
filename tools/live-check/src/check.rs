@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::future::Future;
+use std::future::IntoFuture;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -1325,11 +1325,11 @@ enum Refusal {
     Slow,
 }
 
-/// Bounds a call through the crate. The crate bounds its request to the
-/// API, and not the request for an access token that comes before it.
+/// Bounds a call through the crate, as a whole: the request for an access
+/// token and the request to the API.
 async fn bounded<T>(
     limit: Duration,
-    call: impl Future<Output = Result<T, client::Error>>,
+    call: impl IntoFuture<Output = Result<T, client::Error>>,
 ) -> Result<T, Refusal> {
     match tokio::time::timeout(limit, call).await {
         Ok(Ok(value)) => Ok(value),

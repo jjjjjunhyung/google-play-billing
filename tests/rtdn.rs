@@ -346,6 +346,27 @@ fn keeps_unknown_notification_kind() {
 }
 
 #[test]
+fn keeps_an_unknown_notification_kind_as_it_was_written() {
+    // The key `serde_json` reads as a raw value when its `raw_value` feature
+    // is on, which this crate leaves off: the object stays what it was.
+    let notification = parse(
+        r#"{
+          "packageName": "com.some.thing",
+          "eventTimeMillis": "0",
+          "newNotification": { "$serde_json::private::RawValue": "null" }
+        }"#,
+    );
+
+    let Notification::Unknown(unknown) = &notification.payload else {
+        panic!("expected an unknown notification: {notification:?}");
+    };
+    assert_eq!(
+        unknown.members().get("newNotification"),
+        Some(&json!({ "$serde_json::private::RawValue": "null" }))
+    );
+}
+
+#[test]
 fn knows_every_documented_subscription_type() {
     let documented = [
         (1, "SUBSCRIPTION_RECOVERED"),

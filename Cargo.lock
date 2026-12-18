@@ -394,6 +394,7 @@ dependencies = [
  "serde_path_to_error",
  "thiserror",
  "tokio",
+ "url",
  "wiremock",
 ]
 

@@ -33,55 +33,89 @@
 //! # async fn record(_: &SubscriptionPurchaseV2) -> Result<(), Error> { Ok(()) }
 //! ```
 //!
+//! # Answers as Google sent them
+//!
+//! A method that answers with a resource, such as
+//! [`Subscriptions::get`], returns a [`Call`]. Awaiting it gives the
+//! resource. [`Call::raw`] gives the body of the answer as well, the JSON
+//! text untouched by this crate, for keeping it or for reading what this
+//! crate does not.
+//!
+//! # Sending requests
+//!
+//! The client sends its requests through a [`Transport`]. With the
+//! `reqwest` feature, on by default, it has one of its own. Give it another
+//! with [`ClientBuilder::transport`] to send the requests through an HTTP
+//! client of your own, or through middleware that logs, measures or retries
+//! them.
+//!
 //! # Runtime
 //!
-//! The client runs on Tokio, as `reqwest` does. The runtime needs its I/O and
-//! time drivers, which `#[tokio::main]` and
-//! `tokio::runtime::Builder::enable_all` turn on. On a runtime without the
-//! time driver a request panics.
+//! The client runs on Tokio, whose timer keeps its time limits. The runtime
+//! needs its time driver, and its I/O driver for the transport of the
+//! `reqwest` feature and for the tokens of the `gcp-auth` feature.
+//! `#[tokio::main]` and `tokio::runtime::Builder::enable_all` turn both on.
+//! On a runtime without the time driver a request panics.
 //!
 //! # Failures
 //!
 //! The client does not retry. An error status or a failed request comes back
-//! as it is, and [`ApiError::is_retryable`] tells whether trying again later
-//! can help. Underneath, the HTTP stack sends a request a second time only
-//! when the server did not take the first: the connection had closed before
-//! the request went out, or the server turned the request away over HTTP/2
-//! (`REFUSED_STREAM`, or a graceful `GOAWAY`).
+//! as it is. [`ApiError::is_retryable`] tells whether trying again later can
+//! help, and [`ApiError::retry_after`] how long to wait if Google said so.
+//! [`Error::is_connect`] tells a request that was not sent from one that
+//! may have been. The transport of the `reqwest` feature sends a request a
+//! second time only when the server did not take the first: the connection
+//! had closed before the request went out, or the server turned the request
+//! away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`).
 //!
 //! A method that changes something, such as an acknowledgement, a
 //! cancellation or a refund, is done once Google Play answers with a success
 //! status, and the client reports it as done even if the rest of that answer
-//! does not arrive. A request that fails without an answer, as one that
-//! times out does, may have been carried out all the same: fetch the
-//! purchase or the order to find out.
+//! does not arrive, also when the time limit runs out while it is on its
+//! way. A request that fails without an answer, as one that times out does,
+//! may have been carried out all the same: fetch the purchase or the order
+//! to find out.
 //!
 //! Redirects are not followed, so that the purchase token in the request
 //! path is not passed on to another server. A redirect comes back as an
 //! [`ApiError`] with its `3xx` status.
 //!
-//! A request to the API times out after 30 seconds unless
-//! [`ClientBuilder::timeout`] says otherwise. Getting the access token is not
-//! part of that limit.
+//! Getting the access token and sending the request each have a time limit
+//! of 30 seconds, unless [`ClientBuilder::token_timeout`] and
+//! [`ClientBuilder::timeout`] say otherwise. A limit ends a wait only where
+//! the future gives control back: a token source or a transport that blocks
+//! its thread is not cut short.
 
 mod auth;
+mod call;
 mod error;
 mod members;
+mod transport;
 
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use http::Method;
+use http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use jiff::Timestamp;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
-use reqwest::{Method, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use url::Url;
 
 pub use auth::{SCOPE, StaticToken, TokenFuture, TokenSource};
+pub use call::{Call, RawResponse};
 pub use error::{ApiError, Error, ErrorReason};
+#[cfg(feature = "reqwest")]
+pub use transport::ReqwestTransport;
+pub use transport::{ResponseBody, Transport, TransportError, TransportFuture};
 
-use error::{Blotter, Secret};
+/// The `http` crate, whose types a [`Transport`] takes and gives back.
+pub use http;
+
+use call::{Decoder, Prepared};
+use error::{Blotter, Secret, TimedOut};
 
 use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
@@ -109,9 +143,11 @@ pub struct Client {
 }
 
 struct Inner {
-    http: reqwest::Client,
+    transport: Box<dyn Transport>,
     base_url: Url,
     tokens: Box<dyn TokenSource>,
+    timeout: Duration,
+    token_timeout: Duration,
 }
 
 impl Client {
@@ -119,8 +155,10 @@ impl Client {
     pub fn builder() -> ClientBuilder {
         ClientBuilder {
             tokens: None,
+            transport: None,
             base_url: DEFAULT_BASE_URL.to_owned(),
             timeout: DEFAULT_TIMEOUT,
+            token_timeout: DEFAULT_TIMEOUT,
         }
     }
 
@@ -143,53 +181,111 @@ impl Client {
         url: Url,
         body: Option<String>,
         secret: Secret<'_>,
-        read: impl FnOnce(Result<&[u8], Error>, &mut Blotter<'_>) -> Result<T, Error>,
+        read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let access_token = self
-            .inner
-            .tokens
-            .access_token()
+        let inner = &self.inner;
+        let access_token = within(deadline(inner.token_timeout), inner.tokens.access_token())
             .await
+            .ok_or_else(|| {
+                Error::Auth(Box::new(TimedOut {
+                    what: "getting the access token",
+                    limit: inner.token_timeout,
+                }))
+            })?
             .map_err(Error::Auth)?;
-        let mut request = self
-            .inner
-            .http
-            .request(method.clone(), url)
-            .bearer_auth(&access_token);
-        request = match body {
-            Some(body) => request.header(CONTENT_TYPE, "application/json").body(body),
-            // Over HTTP/1.1 Google answers 411 to a POST that states no length.
-            None if method == Method::POST => request.header(CONTENT_LENGTH, "0"),
-            None => request,
+        let request = http_request(method, &url, body, &access_token)?;
+        // One limit for the head and the body of the response together.
+        let ends = deadline(inner.timeout);
+        let too_long = || {
+            TransportError::timeout(TimedOut {
+                what: "the request",
+                limit: inner.timeout,
+            })
         };
-        // The URL can hold a purchase token, so it is kept out of the error.
-        let response = request
-            .send()
+        let head = within(ends, inner.transport.send(request))
             .await
-            .map_err(|error| Error::Transport(error.without_url().into()))?;
-        let status = response.status();
-        let body = response.bytes().await;
+            .unwrap_or_else(|| Err(too_long()))
+            .map_err(Error::Transport)?;
+        let (head, body) = head.into_parts();
+        let body = within(ends, body.read())
+            .await
+            .unwrap_or_else(|| Err(too_long()));
         // A server can repeat in its answer what the request carried.
         let mut blotter = Blotter::for_request(secret, &access_token);
-        if status.is_success() {
-            match body {
-                Ok(body) => read(Ok(&body), &mut blotter),
-                Err(error) => read(
-                    Err(Error::Transport(error.without_url().into())),
-                    &mut blotter,
-                ),
-            }
+        if head.status.is_success() {
+            // Google Play did what was asked. Whether the caller needs the
+            // body that came with the status is for `read` to say.
+            read(body.map_err(Error::Transport), &mut blotter)
         } else {
             // The status says what went wrong even when the body that came
             // with it could not be read to its end.
-            let body = body.unwrap_or_default();
             Err(Error::Api(ApiError::from_response(
-                status.as_u16(),
-                &body,
+                head.status.as_u16(),
+                body.as_deref().unwrap_or_default(),
+                head.headers.get(RETRY_AFTER).map(|value| value.as_bytes()),
+                Timestamp::now(),
                 &mut blotter,
             )))
         }
     }
+}
+
+/// When a time limit that starts now runs out. A limit of more than thirty
+/// years is no limit: the timer could not keep it, as it rounds a time up and
+/// has an end of its own.
+fn deadline(limit: Duration) -> Option<tokio::time::Instant> {
+    const LONGEST: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+    if limit > LONGEST {
+        return None;
+    }
+    tokio::time::Instant::now().checked_add(limit)
+}
+
+/// Waits for `future` until `deadline`, if there is one. Gives nothing if the
+/// deadline comes first.
+async fn within<F: Future>(deadline: Option<tokio::time::Instant>, future: F) -> Option<F::Output> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
+/// Writes the HTTP request a transport sends.
+fn http_request(
+    method: Method,
+    url: &Url,
+    body: Option<String>,
+    access_token: &str,
+) -> Result<http::Request<Vec<u8>>, Error> {
+    let uri: http::Uri = url
+        .as_str()
+        .parse()
+        .map_err(|_| Error::InvalidArgument("the request URL cannot be sent"))?;
+    let mut authorization = HeaderValue::try_from(format!("Bearer {access_token}"))
+        .map_err(|_| Error::Auth("the access token cannot be sent in a header".into()))?;
+    authorization.set_sensitive(true);
+    let mut request = http::Request::builder()
+        .method(method.clone())
+        .uri(uri)
+        .header(AUTHORIZATION, authorization)
+        .header(http::header::USER_AGENT, USER_AGENT);
+    let body = match body {
+        Some(body) => {
+            request = request.header(CONTENT_TYPE, "application/json");
+            body.into_bytes()
+        }
+        None => {
+            // Over HTTP/1.1 Google answers 411 to a POST that states no
+            // length.
+            if method == Method::POST {
+                request = request.header(CONTENT_LENGTH, "0");
+            }
+            Vec::new()
+        }
+    };
+    request
+        .body(body)
+        .map_err(|_| Error::InvalidArgument("the request cannot be written"))
 }
 
 impl fmt::Debug for Client {
@@ -204,8 +300,10 @@ impl fmt::Debug for Client {
 /// Configures and builds a [`Client`].
 pub struct ClientBuilder {
     tokens: Option<Box<dyn TokenSource>>,
+    transport: Option<Box<dyn Transport>>,
     base_url: String,
     timeout: Duration,
+    token_timeout: Duration,
 }
 
 impl ClientBuilder {
@@ -257,11 +355,42 @@ impl ClientBuilder {
     }
 
     /// Sets how long a request to the API may take, from connecting to
-    /// reading the response. The default is 30 seconds.
+    /// reading the whole response, the head from [`Transport::send`] and the
+    /// [`ResponseBody`] after it. The default is 30 seconds.
     ///
-    /// Getting the access token is not part of the limit.
+    /// Getting the access token has a limit of its own: see
+    /// [`token_timeout`](Self::token_timeout). A limit of more than thirty
+    /// years is no limit.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Sets how long getting the access token for a request may take. The
+    /// default is 30 seconds.
+    ///
+    /// A token source that is not cached, or one whose server does not
+    /// answer, would hold up every request without the limit. A limit of
+    /// more than thirty years is no limit.
+    ///
+    /// The limit ends a wait only where the token source gives control back.
+    /// When Application Default Credentials come from the `gcloud` tool,
+    /// `gcp_auth` waits for the tool on its thread. The client gets those
+    /// tokens on a task of their own, which it cancels when it stops
+    /// waiting, so the limit ends the request as long as a thread of the
+    /// runtime is free to keep the time. A runtime with one thread, or one
+    /// whose threads all wait for the tool, cannot.
+    pub fn token_timeout(mut self, timeout: Duration) -> Self {
+        self.token_timeout = timeout;
+        self
+    }
+
+    /// Sends the requests through `transport` instead of the transport the
+    /// `reqwest` feature provides.
+    ///
+    /// See [`Transport`] for what a transport must and must not do.
+    pub fn transport(mut self, transport: impl Transport + 'static) -> Self {
+        self.transport = Some(Box::new(transport));
         self
     }
 
@@ -279,28 +408,43 @@ impl ClientBuilder {
     /// Builds the client.
     ///
     /// Fails if no token source was set or the base URL is unusable.
+    #[cfg_attr(
+        not(feature = "reqwest"),
+        doc = "Without the `reqwest` feature it also fails if no transport was set."
+    )]
     pub fn build(self) -> Result<Client, Error> {
         let tokens = self
             .tokens
             .ok_or_else(|| Error::Configuration("no token source was set".into()))?;
         let base_url = parse_base_url(&self.base_url)?;
-        let http = reqwest::Client::builder()
-            .timeout(self.timeout)
-            .user_agent(USER_AGENT)
-            // A redirect would carry the request path, and with it the
-            // purchase token, to another server in the Referer header.
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .build()
-            .map_err(|error| Error::Configuration(error.into()))?;
+        let transport = match self.transport {
+            Some(transport) => transport,
+            None => default_transport()?,
+        };
         Ok(Client {
             inner: Arc::new(Inner {
-                http,
+                transport,
                 base_url,
                 tokens,
+                timeout: self.timeout,
+                token_timeout: self.token_timeout,
             }),
         })
     }
+}
+
+/// The transport of a client that was given none.
+#[cfg(feature = "reqwest")]
+fn default_transport() -> Result<Box<dyn Transport>, Error> {
+    Ok(Box::new(ReqwestTransport::new()?))
+}
+
+/// The transport of a client that was given none.
+#[cfg(not(feature = "reqwest"))]
+fn default_transport() -> Result<Box<dyn Transport>, Error> {
+    Err(Error::Configuration(
+        "no transport was set, and the `reqwest` feature that provides one is off".into(),
+    ))
 }
 
 impl fmt::Debug for ClientBuilder {
@@ -314,6 +458,8 @@ impl fmt::Debug for ClientBuilder {
             .debug_struct("ClientBuilder")
             .field("base_url", &base_url)
             .field("timeout", &self.timeout)
+            .field("token_timeout", &self.token_timeout)
+            .field("own_transport", &self.transport.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -471,14 +617,22 @@ impl<'a> App<'a> {
         Ok(url)
     }
 
-    /// Fetches what is at `url`. `secret` is the token in its path, if it
-    /// holds one.
-    async fn get<T: DeserializeOwned>(self, url: Url, secret: Secret<'_>) -> Result<T, Error> {
-        self.client
-            .send(Method::GET, url, None, secret, |body, blotter| {
-                error::decode(body?, blotter)
-            })
-            .await
+    /// A call that fetches what is at `url`, or that fails with the error
+    /// that refused its arguments. `purchase_token` is the token in the
+    /// path, if it holds one.
+    fn get<T: DeserializeOwned>(
+        self,
+        url: Result<Url, Error>,
+        purchase_token: Option<&str>,
+        decode: Decoder<T>,
+    ) -> Call<'a, T> {
+        let request = url.map(|url| Prepared {
+            method: Method::GET,
+            url,
+            body: None,
+            purchase_token: purchase_token.map(str::to_owned),
+        });
+        Call::new(self.client, request, decode)
     }
 
     /// Posts to `url`, with a JSON body if the method takes one. `secret` is
@@ -493,20 +647,22 @@ impl<'a> App<'a> {
             .await
     }
 
-    /// Posts to `url` like [`post`](Self::post), for a method whose answer
-    /// the caller needs. Without the body there is nothing to hand back, so
-    /// a body that breaks off is an error here.
-    async fn post_for<T: DeserializeOwned>(
+    /// A call that posts `body` to `url`, for a method whose answer the
+    /// caller needs. Without the body of the answer there is nothing to hand
+    /// back, so a body that breaks off is an error here, unlike for
+    /// [`post`](Self::post).
+    fn post_for<T: DeserializeOwned>(
         self,
-        url: Url,
-        body: String,
-        secret: Secret<'_>,
-    ) -> Result<T, Error> {
-        self.client
-            .send(Method::POST, url, Some(body), secret, |body, blotter| {
-                error::decode(body?, blotter)
-            })
-            .await
+        request: Result<(Url, String), Error>,
+        purchase_token: &str,
+    ) -> Call<'a, T> {
+        let request = request.map(|(url, body)| Prepared {
+            method: Method::POST,
+            url,
+            body: Some(body),
+            purchase_token: Some(purchase_token.to_owned()),
+        });
+        Call::new(self.client, request, error::decode::<T>)
     }
 }
 
@@ -516,17 +672,17 @@ pub struct Subscriptions<'a> {
     app: App<'a>,
 }
 
-impl Subscriptions<'_> {
+impl<'a> Subscriptions<'a> {
     /// Fetches the state of a subscription purchase
     /// (`purchases.subscriptionsv2.get`).
-    pub async fn get(self, purchase_token: &str) -> Result<SubscriptionPurchaseV2, Error> {
-        Argument::PurchaseToken.check(purchase_token)?;
-        let url = self
-            .app
-            .url(&["purchases", "subscriptionsv2", "tokens", purchase_token])?;
-        self.app
-            .get(url, Secret::PurchaseToken(purchase_token))
-            .await
+    pub fn get(self, purchase_token: &str) -> Call<'a, SubscriptionPurchaseV2> {
+        let url = Argument::PurchaseToken
+            .check(purchase_token)
+            .and_then(|()| {
+                self.app
+                    .url(&["purchases", "subscriptionsv2", "tokens", purchase_token])
+            });
+        self.app.get(url, Some(purchase_token), error::decode)
     }
 
     /// Acknowledges a subscription purchase
@@ -629,22 +785,16 @@ impl Subscriptions<'_> {
     ///
     /// If the answer cannot be read, the error does not tell whether the
     /// deferral took place. Fetch the purchase to see when it expires.
-    pub async fn defer(
+    pub fn defer(
         self,
         purchase_token: &str,
         context: &DeferralContext,
-    ) -> Result<DeferSubscriptionPurchaseResponse, Error> {
-        Argument::PurchaseToken.check(purchase_token)?;
-        let body = json_body(&DeferSubscriptionPurchaseRequest {
+    ) -> Call<'a, DeferSubscriptionPurchaseResponse> {
+        let body = DeferSubscriptionPurchaseRequest {
             deferral_context: context,
-        })?;
-        let action = format!("{purchase_token}:defer");
-        let url = self
-            .app
-            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
-        self.app
-            .post_for(url, body, Secret::PurchaseToken(purchase_token))
-            .await
+        };
+        let request = self.action(purchase_token, "defer", &body);
+        self.app.post_for(request, purchase_token)
     }
 
     /// Schedules the move of a subscription item to the transition target
@@ -658,20 +808,13 @@ impl Subscriptions<'_> {
     /// If the answer cannot be read, the error does not tell whether the
     /// transition was scheduled. Fetch the purchase to see its
     /// [`plan_transition_details`](crate::purchases::AutoRenewingPlan::plan_transition_details).
-    pub async fn schedule_plan_transition(
+    pub fn schedule_plan_transition(
         self,
         purchase_token: &str,
         request: &SchedulePlanTransitionRequest,
-    ) -> Result<SchedulePlanTransitionResponse, Error> {
-        Argument::PurchaseToken.check(purchase_token)?;
-        let body = json_body(request)?;
-        let action = format!("{purchase_token}:schedulePlanTransition");
-        let url = self
-            .app
-            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
-        self.app
-            .post_for(url, body, Secret::PurchaseToken(purchase_token))
-            .await
+    ) -> Call<'a, SchedulePlanTransitionResponse> {
+        let request = self.action(purchase_token, "schedulePlanTransition", request);
+        self.app.post_for(request, purchase_token)
     }
 
     /// Cancels the plan transition of a subscription item
@@ -728,6 +871,23 @@ impl Subscriptions<'_> {
             .await
     }
 
+    /// The URL and the body of `purchases.subscriptionsv2.<action>` on a
+    /// subscription purchase.
+    fn action(
+        self,
+        purchase_token: &str,
+        action: &str,
+        body: &impl Serialize,
+    ) -> Result<(Url, String), Error> {
+        Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(body)?;
+        let action = format!("{purchase_token}:{action}");
+        let url = self
+            .app
+            .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
+        Ok((url, body))
+    }
+
     async fn target_offer(
         self,
         purchase_token: &str,
@@ -752,17 +912,17 @@ pub struct Products<'a> {
     app: App<'a>,
 }
 
-impl Products<'_> {
+impl<'a> Products<'a> {
     /// Fetches the state of a one-time product purchase
     /// (`purchases.productsv2.getproductpurchasev2`).
-    pub async fn get(self, purchase_token: &str) -> Result<ProductPurchaseV2, Error> {
-        Argument::PurchaseToken.check(purchase_token)?;
-        let url = self
-            .app
-            .url(&["purchases", "productsv2", "tokens", purchase_token])?;
-        self.app
-            .get(url, Secret::PurchaseToken(purchase_token))
-            .await
+    pub fn get(self, purchase_token: &str) -> Call<'a, ProductPurchaseV2> {
+        let url = Argument::PurchaseToken
+            .check(purchase_token)
+            .and_then(|()| {
+                self.app
+                    .url(&["purchases", "productsv2", "tokens", purchase_token])
+            });
+        self.app.get(url, Some(purchase_token), error::decode)
     }
 
     /// Acknowledges a purchase of a product that is not consumed
@@ -807,7 +967,7 @@ pub struct VoidedPurchases<'a> {
     app: App<'a>,
 }
 
-impl VoidedPurchases<'_> {
+impl<'a> VoidedPurchases<'a> {
     /// Lists the purchases of the app that were voided
     /// (`purchases.voidedpurchases.list`): cancelled, charged back, or
     /// refunded and taken back from the user. A refund that left the user
@@ -853,19 +1013,21 @@ impl VoidedPurchases<'_> {
     ///
     /// At the time of writing Google allows 6000 calls of this method a day,
     /// and 30 in any 30 seconds.
-    pub async fn list(
-        self,
-        query: &VoidedPurchasesQuery,
-    ) -> Result<VoidedPurchasesListResponse, Error> {
-        let mut url = self.app.url(&["purchases", "voidedpurchases"])?;
-        let parameters = query.parameters();
-        add_query(
-            &mut url,
-            parameters
-                .iter()
-                .map(|(name, value)| (*name, value.as_str())),
-        );
-        self.app.get(url, Secret::None).await
+    pub fn list(self, query: &VoidedPurchasesQuery) -> Call<'a, VoidedPurchasesListResponse> {
+        let url = self
+            .app
+            .url(&["purchases", "voidedpurchases"])
+            .map(|mut url| {
+                let parameters = query.parameters();
+                add_query(
+                    &mut url,
+                    parameters
+                        .iter()
+                        .map(|(name, value)| (*name, value.as_str())),
+                );
+                url
+            });
+        self.app.get(url, None, error::decode)
     }
 }
 
@@ -992,12 +1154,13 @@ pub struct Orders<'a> {
     app: App<'a>,
 }
 
-impl Orders<'_> {
+impl<'a> Orders<'a> {
     /// Fetches an order (`orders.get`).
-    pub async fn get(self, order_id: &str) -> Result<Order, Error> {
-        Argument::OrderId.check(order_id)?;
-        let url = self.app.url(&["orders", order_id])?;
-        self.app.get(url, Secret::None).await
+    pub fn get(self, order_id: &str) -> Call<'a, Order> {
+        let url = Argument::OrderId
+            .check(order_id)
+            .and_then(|()| self.app.url(&["orders", order_id]));
+        self.app.get(url, None, error::decode)
     }
 
     /// Fetches several orders in one request (`orders.batchGet`).
@@ -1005,7 +1168,14 @@ impl Orders<'_> {
     /// Google Play takes from 1 to 1000 order IDs, all of them different. It
     /// fails the whole request if one of them is not found or belongs to
     /// another app.
-    pub async fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Result<Vec<Order>, Error> {
+    pub fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Call<'a, Vec<Order>> {
+        let url = self.batch_get_url(order_ids);
+        self.app.get(url, None, |body, blotter| {
+            error::decode::<BatchGetOrdersResponse>(body, blotter).map(|response| response.orders)
+        })
+    }
+
+    fn batch_get_url(self, order_ids: &[impl AsRef<str>]) -> Result<Url, Error> {
         if order_ids.is_empty() {
             return Err(Error::InvalidArgument("no order ID was given"));
         }
@@ -1017,8 +1187,7 @@ impl Orders<'_> {
             &mut url,
             order_ids.iter().map(|id| ("orderIds", id.as_ref())),
         );
-        let response: BatchGetOrdersResponse = self.app.get(url, Secret::None).await?;
-        Ok(response.orders)
+        Ok(url)
     }
 
     /// Refunds an order (`orders.refund`).
@@ -1084,5 +1253,22 @@ impl Orders<'_> {
         }
         // The method takes no request body.
         self.app.post(url, None, Secret::None).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::deadline;
+
+    #[test]
+    fn takes_a_limit_of_more_than_thirty_years_for_none() {
+        let thirty_years = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
+        assert!(deadline(thirty_years).is_some());
+        assert!(deadline(thirty_years + Duration::from_nanos(1)).is_none());
+        assert!(deadline(Duration::MAX).is_none());
+        assert!(deadline(Duration::ZERO).is_some());
     }
 }

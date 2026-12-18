@@ -33,7 +33,9 @@ notifications that tell when a purchase changes.
   a subscription, schedules its plan transition and targets offers at it.
   Lists the voided purchases, fetches or refunds an order, and answers a
   refund review. Signs in with a service account key or with Application
-  Default Credentials.
+  Default Credentials. Sends its requests through `reqwest`, or through an
+  HTTP client or middleware of your own, and hands back the body of an
+  answer as Google sent it when asked.
 
 The other parts of the Google Play Developer API, such as publishing an app
 or managing its products, are out of scope.
@@ -42,14 +44,14 @@ or managing its products, are out of scope.
 
 ```toml
 [dependencies]
-google-play-billing = "0.1"
+google-play-billing = "0.2"
 ```
 
 To parse notifications and purchases without the HTTP client:
 
 ```toml
 [dependencies]
-google-play-billing = { version = "0.1", default-features = false }
+google-play-billing = { version = "0.2", default-features = false }
 ```
 
 ## Example
@@ -234,17 +236,101 @@ fn client() -> Result<Client, google_play_billing::client::Error> {
 `application_default_credentials` picks up the environment instead, and
 `token_source` takes any other source of access tokens.
 
+## Failures and retries
+
+The client does not retry, so that a retry policy stays yours. An error tells
+what a retry can do:
+
+- `Error::is_connect`: no connection was made, so the request was not sent
+  and sending it again cannot repeat it.
+- `ApiError::is_retryable`: the status was 429, 500, 502, 503 or 504.
+- `ApiError::retry_after`: how long Google asked to wait, if it did.
+
+A request that timed out may have been carried out all the same: fetch the
+purchase or the order to find out before you repeat a change. Getting the
+access token and sending the request each give up after 30 seconds unless
+`token_timeout` and `timeout` on the builder say otherwise.
+
+## Answers as Google sent them
+
+A method that fetches a resource also hands back the body of the answer, the
+JSON text untouched by this crate. Keep it for an audit, read a member this
+crate does not know yet, or read the body yourself when this crate cannot:
+
+```rust,no_run
+use google_play_billing::client::{Client, Error};
+
+async fn fetch_and_keep(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    let answer = client
+        .app("com.example.app")
+        .subscriptions()
+        .get(purchase_token)
+        .raw()
+        .await?;
+    let (body, purchase) = answer.into_parts();
+    // Store `body` next to what you decide from `purchase?`.
+    Ok(())
+}
+```
+
+## Your own HTTP client
+
+The client sends its requests through a `Transport`. The one the `reqwest`
+feature provides is the default. Implement the trait to send the requests
+through an HTTP client you already have, or to wrap the default one with
+logging, metrics or retries:
+
+```rust,no_run
+use std::time::Instant;
+
+use google_play_billing::client::http::Request;
+use google_play_billing::client::{Client, Error, ReqwestTransport, Transport, TransportFuture};
+
+/// Measures each request to Google.
+struct Timed(ReqwestTransport);
+
+impl Transport for Timed {
+    fn send(&self, request: Request<Vec<u8>>) -> TransportFuture<'_> {
+        // Not the URL: it can hold the purchase token.
+        let method = request.method().clone();
+        Box::pin(async move {
+            let started = Instant::now();
+            let answer = self.0.send(request).await;
+            let status = answer.as_ref().ok().map(|response| response.status());
+            println!("{method} {status:?} in {:?}", started.elapsed());
+            answer
+        })
+    }
+}
+
+fn client() -> Result<Client, Error> {
+    Client::builder()
+        .service_account_file("service-account.json")?
+        .transport(Timed(ReqwestTransport::new()?))
+        .build()
+}
+```
+
+A transport hands back the head of a response as soon as it arrives, with a
+`ResponseBody` that reads the rest, so that a body that breaks off does not
+take the status with it. It must not follow redirects, and it keeps the URL,
+the headers and the body of a request out of its errors and logs: they carry
+the purchase token, the access token and the refund token of a refund review.
+In tests, a transport that answers with canned responses replaces a mock
+server.
+
 ## Feature flags
 
-Both are on by default.
+- `reqwest` (on by default): the transport, built on `reqwest` with `rustls`.
+- `gcp-auth` (on by default): access tokens through the `gcp_auth` crate.
+- `client`: the HTTP client without a transport of its own. Both features
+  above turn it on.
 
-- `client`: the HTTP client, built on `reqwest` with `rustls`. It runs on a
-  Tokio runtime that has the I/O and time drivers, as the one `#[tokio::main]`
-  starts has.
-- `gcp-auth`: access tokens through the `gcp_auth` crate.
-
-Without them the crate only parses and pulls in no HTTP or TLS stack. That
-half also builds for `wasm32-unknown-unknown`.
+The client runs on a Tokio runtime that has the time driver, and the I/O
+driver for the `reqwest` transport and the `gcp-auth` tokens, as the one
+`#[tokio::main]` starts has.
+Without these features the crate only parses and pulls in no HTTP or TLS
+stack. That half also builds for `wasm32-unknown-unknown`.
 
 ## Times
 
@@ -268,6 +354,12 @@ misses does not go unnoticed.
 The types are checked against Google's description of the API, and the client
 against a mock of it. The error handling of the client has also run against
 the real API.
+
+## Stability
+
+Code that builds against 0.2.0 builds against every later 0.2 release: they
+only add. A change that would break code waits for 0.3, and the changelog says
+how to move to it.
 
 ## Minimum supported Rust version
 

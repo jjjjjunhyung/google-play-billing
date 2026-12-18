@@ -1,9 +1,12 @@
 use std::fmt;
+use std::time::Duration;
 
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::members;
+use super::transport::TransportError;
 use crate::BoxError;
 
 /// What stands in an error for a purchase token the server echoed.
@@ -53,12 +56,13 @@ pub enum Error {
     /// An argument was unusable, for example an empty purchase token.
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
-    /// No access token could be obtained.
+    /// No access token could be obtained, also when getting one took longer
+    /// than the [time limit](super::ClientBuilder::token_timeout).
     #[error("failed to get an access token")]
     Auth(#[source] BoxError),
     /// The request could not be sent or the response could not be read.
     #[error("request to the Google Play Developer API failed")]
-    Transport(#[source] BoxError),
+    Transport(#[source] TransportError),
     /// The API answered with a status other than success. That includes a
     /// redirect, which the client does not follow.
     #[error("{0}")]
@@ -80,7 +84,47 @@ impl Error {
             _ => None,
         }
     }
+
+    /// Whether something took longer than its time limit: getting the
+    /// access token, making the connection, or the request and its response.
+    ///
+    /// Unless [`is_connect`](Self::is_connect) says the connection was not
+    /// made, a request that timed out may have been carried out all the
+    /// same.
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            Self::Transport(error) => error.is_timeout(),
+            Self::Auth(error) => error.is::<TimedOut>(),
+            _ => false,
+        }
+    }
+
+    /// Whether no connection to the server could be made. The request was
+    /// then not sent, so sending it again cannot repeat it, also for a
+    /// method that changes something.
+    pub fn is_connect(&self) -> bool {
+        match self {
+            Self::Transport(error) => error.is_connect(),
+            _ => false,
+        }
+    }
 }
+
+/// A time limit of the client ran out.
+#[derive(Debug)]
+pub(crate) struct TimedOut {
+    /// What took too long.
+    pub(crate) what: &'static str,
+    pub(crate) limit: Duration,
+}
+
+impl fmt::Display for TimedOut {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} took longer than {:?}", self.what, self.limit)
+    }
+}
+
+impl std::error::Error for TimedOut {}
 
 /// Reads the body of a success response.
 ///
@@ -158,7 +202,12 @@ fn member_path(path: &serde_path_to_error::Path) -> String {
 /// the request are blotted out of them, and a text longer than 1024 bytes is
 /// cut. A response that would take too much work to search for the tokens
 /// loses the texts that were not searched.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The `Debug` output shows whether there is a
+/// [`retry_after`](Self::retry_after), and not how long it is: the number
+/// comes from the server, and nothing keeps it from spelling a token of the
+/// request.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ApiError {
     /// HTTP status code of the response.
@@ -171,6 +220,10 @@ pub struct ApiError {
     pub status_name: Option<String>,
     /// The entries of the error list in the body, which name what went wrong.
     pub reasons: Vec<ErrorReason>,
+    /// How long to wait before trying again, if the response said: in its
+    /// `Retry-After` header, or in a `RetryInfo` among the details of the
+    /// error. A time in the past counts as no wait.
+    pub retry_after: Option<Duration>,
 }
 
 /// One entry of the error list of an [`ApiError`].
@@ -211,10 +264,27 @@ impl ApiError {
     }
 
     /// Reads the body of an error response, which may repeat what the request
-    /// carried.
-    pub(crate) fn from_response(status: u16, body: &[u8], blotter: &mut Blotter<'_>) -> Self {
+    /// carried. `retry_after` is the value of the `Retry-After` header of the
+    /// response, if it had one, and `now` the time the response arrived.
+    pub(crate) fn from_response(
+        status: u16,
+        body: &[u8],
+        retry_after: Option<&[u8]>,
+        now: Timestamp,
+        blotter: &mut Blotter<'_>,
+    ) -> Self {
         // How much of a body that is not in Google's format ends up in the message.
         const EXCERPT_CHARS: usize = 200;
+
+        // A wait is looked for before the texts are blotted, which can use
+        // up the search. One whose text spells a token of the request is not
+        // kept: its number would hand the token to whoever reads the field.
+        // The `Debug` output does not show the number at all.
+        let retry_after = retry_after
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .filter(|value| !blotter.spells_a_token(value))
+            .and_then(|value| retry_after_header(value, now))
+            .or_else(|| retry_delay(body, blotter));
 
         let Ok(Envelope { error }) = serde_json::from_slice::<Envelope>(body) else {
             let message = if blotter.quotes_other_formats {
@@ -234,6 +304,7 @@ impl ApiError {
                 message,
                 status_name: None,
                 reasons: Vec::new(),
+                retry_after,
             };
         };
         let message = blotter.blot(&error.message.unwrap_or_default());
@@ -257,7 +328,194 @@ impl ApiError {
             message,
             status_name,
             reasons,
+            retry_after,
         }
+    }
+}
+
+/// Reads the value of a `Retry-After` header: a number of seconds, or the
+/// time to try again at, written as HTTP writes a date
+/// (`Sun, 06 Nov 1994 08:49:37 GMT`). The obsolete forms of an HTTP date
+/// give no wait.
+fn retry_after_header(value: &str, now: Timestamp) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
+    let at = PARSER.parse_timestamp(value).ok()?;
+    Some(Duration::try_from(at.duration_since(now)).unwrap_or(Duration::ZERO))
+}
+
+/// The `retryDelay` of the first `RetryInfo` among the details of an error in
+/// Google's format, such as `"1.5s"`.
+///
+/// The details are read apart from the rest of the error, so that details
+/// this crate cannot read leave the rest of the error as it would be
+/// without them. An entry of another shape, or members of other types or
+/// with values of any kind, do not keep a `RetryInfo` from being read.
+///
+/// What `serde_json` cannot hold at all ends the search without a wait: a
+/// number too large for an `f64` as an entry, or as the type or the delay
+/// of one. Getting past it would take the `raw_value` feature of
+/// `serde_json`, which changes how every `serde_json::Value` in a program
+/// is read, so the crate does without it.
+fn retry_delay(body: &[u8], blotter: &mut Blotter<'_>) -> Option<Duration> {
+    const RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
+
+    #[derive(Deserialize)]
+    struct Envelope {
+        error: Details,
+    }
+
+    #[derive(Deserialize)]
+    struct Details {
+        #[serde(default)]
+        details: Vec<Detail>,
+    }
+
+    let Envelope { error } = serde_json::from_slice(body).ok()?;
+    let delay = error
+        .details
+        .into_iter()
+        .find(|detail| detail.kind.as_deref() == Some(RETRY_INFO))?
+        .retry_delay?;
+    // A delay that spells a token of the request is not kept, like a header.
+    if blotter.spells_a_token(&delay) {
+        return None;
+    }
+    // The JSON form of a protobuf Duration: seconds, up to nine digits of
+    // fraction, and an `s`.
+    let number = delay.strip_suffix('s')?;
+    let (seconds, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if seconds.is_empty() || !digits(seconds) || fraction.len() > 9 || !digits(fraction) {
+        return None;
+    }
+    let nanos = format!("{fraction:0<9}").parse().unwrap_or(0);
+    Some(Duration::new(seconds.parse().ok()?, nanos))
+}
+
+/// One entry of the details of an error: its type and its delay, where they
+/// are strings. An entry that is not an object has neither.
+#[derive(Default)]
+struct Detail {
+    kind: Option<String>,
+    retry_delay: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Detail {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(DetailVisitor)
+    }
+}
+
+struct DetailVisitor;
+
+impl<'de> serde::de::Visitor<'de> for DetailVisitor {
+    type Value = Detail;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an entry of the details of an error")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Detail, A::Error> {
+        let mut detail = Detail::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "@type" => detail.kind = map.next_value::<Text>()?.0,
+                "retryDelay" => detail.retry_delay = map.next_value::<Text>()?.0,
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(detail)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Detail, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Detail::default())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Detail, E> {
+        Ok(Detail::default())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Detail, E> {
+        Ok(Detail::default())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Detail, E> {
+        Ok(Detail::default())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Detail, E> {
+        Ok(Detail::default())
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Detail, E> {
+        Ok(Detail::default())
+    }
+
+    fn visit_unit<E>(self) -> Result<Detail, E> {
+        Ok(Detail::default())
+    }
+}
+
+/// A string, or nothing for a value of another type.
+struct Text(Option<String>);
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(TextVisitor)
+    }
+}
+
+struct TextVisitor;
+
+impl<'de> serde::de::Visitor<'de> for TextVisitor {
+    type Value = Text;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any value")
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<Text, E> {
+        Ok(Text(Some(text.to_owned())))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Text, A::Error> {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(Text(None))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Text, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Text(None))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Text, E> {
+        Ok(Text(None))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Text, E> {
+        Ok(Text(None))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Text, E> {
+        Ok(Text(None))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Text, E> {
+        Ok(Text(None))
+    }
+
+    fn visit_unit<E>(self) -> Result<Text, E> {
+        Ok(Text(None))
     }
 }
 
@@ -362,6 +620,13 @@ impl<'a> Blotter<'a> {
     /// Whether the search was given up, after which texts come back empty.
     fn gave_up(&self) -> bool {
         self.gave_up
+    }
+
+    /// Whether a text spells one of the tokens, or could not be searched to
+    /// its end.
+    fn spells_a_token(&mut self, text: &str) -> bool {
+        let kept = self.blot(text);
+        self.gave_up || kept != text
     }
 
     /// Blots the tokens out of a text that is of use only whole, such as an
@@ -506,6 +771,32 @@ fn read(text: &[u8], at: usize, layers: usize) -> Option<(u8, usize)> {
     Some((first, after))
 }
 
+impl fmt::Debug for ApiError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// Stands for a wait whose length is not shown.
+        struct Hidden;
+
+        impl fmt::Debug for Hidden {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("Some(..)")
+            }
+        }
+
+        let retry_after: &dyn fmt::Debug = match self.retry_after {
+            Some(_) => &Hidden,
+            None => &None::<()>,
+        };
+        formatter
+            .debug_struct("ApiError")
+            .field("status", &self.status)
+            .field("message", &self.message)
+            .field("status_name", &self.status_name)
+            .field("reasons", &self.reasons)
+            .field("retry_after", retry_after)
+            .finish()
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -538,10 +829,170 @@ struct Body {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+
     use super::{
         ACCESS_TOKEN, ApiError, Blotter, KEPT_BYTES, PURCHASE_TOKEN as BLOTTED_OUT, REFUND_TOKEN,
-        Secret,
+        Secret, retry_after_header,
     };
+
+    /// The error a fetch of the purchase `purchase_token` gets from a
+    /// response with `body` and the `Retry-After` header `retry_after`, with
+    /// the access token `access_token`.
+    fn error_of(body: &str, retry_after: Option<&str>, purchase_token: &str) -> ApiError {
+        ApiError::from_response(
+            503,
+            body.as_bytes(),
+            retry_after.map(str::as_bytes),
+            Timestamp::UNIX_EPOCH,
+            &mut Blotter::new(purchase_token, "ya29.ACC3SS"),
+        )
+    }
+
+    #[test]
+    fn reads_the_ways_to_say_how_long_to_wait() {
+        let now: Timestamp = "2026-12-18T00:00:00Z".parse().unwrap();
+
+        for (value, expected) in [
+            ("7", Some(Duration::from_secs(7))),
+            (" 120 ", Some(Duration::from_secs(120))),
+            (
+                "99999999999999999999999",
+                Some(Duration::from_secs(u64::MAX)),
+            ),
+            (
+                "Fri, 18 Dec 2026 00:00:30 GMT",
+                Some(Duration::from_secs(30)),
+            ),
+            ("Thu, 17 Dec 2026 23:00:00 GMT", Some(Duration::ZERO)),
+            // The obsolete forms of an HTTP date.
+            ("Friday, 18-Dec-26 00:00:30 GMT", None),
+            ("Fri Dec 18 00:00:30 2026", None),
+            ("-1", None),
+            ("1.5", None),
+            ("", None),
+        ] {
+            assert_eq!(retry_after_header(value, now), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_no_wait_that_spells_a_token_of_the_request() {
+        let retry_info = |delay: &str| {
+            format!(
+                r#"{{"error":{{"code":503,"details":[
+                    {{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"{delay}"}}
+                ]}}}}"#
+            )
+        };
+
+        let from_the_header = error_of("{}", Some("123456789"), "123456789");
+        let from_the_details = error_of(&retry_info("123456789s"), None, "123456789s");
+        // A header that spells the token leaves the details to say.
+        let instead_of_the_header = error_of(&retry_info("2s"), Some("123456789"), "123456789");
+        let otherwise = error_of(&retry_info("2s"), Some("1"), "PURCH4SE");
+
+        assert_eq!(from_the_header.retry_after, None);
+        assert_eq!(from_the_details.retry_after, None);
+        assert_eq!(
+            instead_of_the_header.retry_after,
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(otherwise.retry_after, Some(Duration::from_secs(1)));
+        for error in [&from_the_header, &from_the_details] {
+            let shown = format!("{error:?}");
+            assert!(!shown.contains("123456789"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn debug_output_does_not_show_how_long_to_wait() {
+        // The text is not the token, and yet `Debug` writes it as the token,
+        // with a precision or without one.
+        let body = r#"{"error":{"code":503,"details":[
+            {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"123456789.000000s"}
+        ]}}"#;
+
+        let error = error_of(body, None, "123456789.000s");
+
+        assert_eq!(error.retry_after, Some(Duration::from_secs(123_456_789)));
+        for shown in [
+            format!("{error:?}"),
+            format!("{error:.3?}"),
+            format!("{error:#?}"),
+        ] {
+            assert!(!shown.contains("123456789"), "{shown}");
+            assert!(shown.contains("retry_after: Some(..)"), "{shown}");
+        }
+        let without = error_of("{}", None, "PURCH4SE");
+        assert!(format!("{without:?}").contains("retry_after: None"));
+    }
+
+    #[test]
+    fn finds_a_retry_info_among_details_of_other_shapes() {
+        let body = r#"{"error":{"code":429,"details":[
+            "a text",
+            7,
+            ["a", "list"],
+            {"@type":"type.googleapis.com/google.rpc.ErrorInfo","retryDelay":7,"metadata":{"n":1e400}},
+            {"@type":"type.googleapis.com/google.rpc.Help","links":{"$serde_json::private::RawValue":"x"}},
+            {"@type":["not", "a", "text"],"retryDelay":"9s"},
+            {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}
+        ]}}"#;
+
+        let error = error_of(body, None, "PURCH4SE");
+
+        assert_eq!(error.retry_after, Some(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn a_number_serde_json_cannot_hold_where_a_type_or_delay_stands_costs_only_the_wait() {
+        for entry in [
+            "1e400",
+            r#"{"@type":1e400}"#,
+            r#"{"@type":"type.googleapis.com/google.rpc.Help","retryDelay":1e400}"#,
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":429,"message":"slow down","status":"RESOURCE_EXHAUSTED","details":[
+                    {entry},
+                    {{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}}
+                ]}}}}"#
+            );
+
+            let error = error_of(&body, None, "PURCH4SE");
+
+            assert_eq!(error.retry_after, None, "{entry}");
+            assert_eq!(error.message, "slow down", "{entry}");
+            assert_eq!(error.status_name.as_deref(), Some("RESOURCE_EXHAUSTED"));
+        }
+    }
+
+    #[test]
+    fn details_it_cannot_read_leave_the_rest_of_the_error_as_it_was() {
+        // A number serde_json cannot hold, and nesting deeper than it reads.
+        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+        for details in [
+            "[{\"n\":1e400}]".to_owned(),
+            deep,
+            "\"not a list\"".to_owned(),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":503,"message":"refused ya29.ACC3SS and PURCH4\/SE","status":"UNAVAILABLE","details":{details}}}}}"#
+            );
+
+            let error = error_of(&body, None, "PURCH4/SE");
+
+            assert_eq!(
+                error.message,
+                format!("refused {ACCESS_TOKEN} and {BLOTTED_OUT}"),
+                "{details}"
+            );
+            assert_eq!(error.status_name.as_deref(), Some("UNAVAILABLE"));
+            assert_eq!(error.retry_after, None);
+        }
+    }
 
     /// What is left of one text when the purchase token `token` is blotted
     /// out of it.
@@ -596,16 +1047,25 @@ mod tests {
             in_json: ["R3F/UND", "R3F/UND"],
         };
 
-        let of_a_review =
-            ApiError::from_response(502, body, &mut Blotter::for_request(refund_token, ""));
+        let of_a_review = ApiError::from_response(
+            502,
+            body,
+            None,
+            Timestamp::UNIX_EPOCH,
+            &mut Blotter::for_request(refund_token, ""),
+        );
         let of_a_fetch = ApiError::from_response(
             502,
             b"<html>Bad Gateway</html>",
+            None,
+            Timestamp::UNIX_EPOCH,
             &mut Blotter::for_request(Secret::PurchaseToken("PURCH4SE"), ""),
         );
         let of_an_order = ApiError::from_response(
             502,
             b"<html>Bad Gateway</html>",
+            None,
+            Timestamp::UNIX_EPOCH,
             &mut Blotter::for_request(Secret::None, ""),
         );
 

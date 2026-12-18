@@ -17,8 +17,11 @@ pub type TokenFuture<'a> = Pin<Box<dyn Future<Output = Result<String, BoxError>>
 /// to get tokens some other way.
 ///
 /// The client asks for a token before every request, so an implementation
-/// should cache the token until it is about to expire. The time limit of the
-/// client does not cover this call: an implementation bounds its own waiting.
+/// should cache the token until it is about to expire. The client gives up
+/// on a token that takes longer than its
+/// [`token_timeout`](super::ClientBuilder::token_timeout), 30 seconds unless
+/// set, and drops the future. That ends a wait only where the future gives
+/// control back: an implementation that blocks its thread is not cut short.
 pub trait TokenSource: Send + Sync {
     /// Returns an access token that carries the [`SCOPE`] scope.
     fn access_token(&self) -> TokenFuture<'_>;
@@ -57,6 +60,7 @@ pub(crate) use gcp::GcpAuthSource;
 mod gcp {
     use std::error::Error as StdError;
     use std::fmt;
+    use std::future::Future;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -74,14 +78,23 @@ mod gcp {
     const HTTP_REQUEST_FAILED: &str = "HTTP request failed";
 
     /// Tokens from the `gcp_auth` crate, which caches them until they expire.
-    pub(crate) struct GcpAuthSource(Arc<dyn gcp_auth::TokenProvider>);
+    pub(crate) struct GcpAuthSource {
+        provider: Arc<dyn gcp_auth::TokenProvider>,
+        /// Whether getting a token may block the thread: `gcp_auth` runs the
+        /// `gcloud` tool and waits for it on the thread when Application
+        /// Default Credentials come from there.
+        may_block: bool,
+    }
 
     impl GcpAuthSource {
         /// A service account, from the text of its JSON key.
         pub(crate) fn from_key(key: &str) -> Result<Self, BoxError> {
             check_key(key)?;
             let account = gcp_auth::CustomServiceAccount::from_json(key).map_err(sanitized)?;
-            Ok(Self(Arc::new(account)))
+            Ok(Self {
+                provider: Arc::new(account),
+                may_block: false,
+            })
         }
 
         /// A service account, from its JSON key file.
@@ -100,16 +113,53 @@ mod gcp {
                 return Self::from_key_file(Path::new(&path));
             }
             let provider = gcp_auth::provider().await.map_err(sanitized)?;
-            Ok(Self(provider))
+            Ok(Self {
+                provider,
+                may_block: true,
+            })
         }
     }
 
     impl TokenSource for GcpAuthSource {
         fn access_token(&self) -> TokenFuture<'_> {
-            Box::pin(async move {
-                let token = self.0.token(&[SCOPE]).await.map_err(sanitized)?;
+            let provider = Arc::clone(&self.provider);
+            let fetch = async move {
+                let token = provider.token(&[SCOPE]).await.map_err(sanitized)?;
                 Ok(token.as_str().to_owned())
-            })
+            };
+            if self.may_block {
+                on_a_task_of_its_own(fetch)
+            } else {
+                Box::pin(fetch)
+            }
+        }
+    }
+
+    /// Gets a token on a task of its own. A wait that blocks the thread then
+    /// holds up that task alone, and the time limit of the client can end
+    /// the request on another thread. The task is cancelled when the client
+    /// stops waiting for it, so that it does not hold on to what `gcp_auth`
+    /// locks while it renews a token.
+    pub(super) fn on_a_task_of_its_own(
+        fetch: impl Future<Output = Result<String, BoxError>> + Send + 'static,
+    ) -> TokenFuture<'static> {
+        let mut task = CancelledWhenDropped(tokio::spawn(fetch));
+        Box::pin(async move {
+            match (&mut task.0).await {
+                Ok(token) => token,
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(_) => Err("getting the access token was cancelled".into()),
+            }
+        })
+    }
+
+    /// A task that is cancelled when nothing waits for it any longer.
+    struct CancelledWhenDropped(tokio::task::JoinHandle<Result<String, BoxError>>);
+
+    impl Drop for CancelledWhenDropped {
+        fn drop(&mut self) {
+            // Nothing happens to a task that has finished.
+            self.0.abort();
         }
     }
 
@@ -437,5 +487,113 @@ mod gcp {
 
             assert_eq!(describe(&error), "HTTP request failed: connection refused");
         }
+    }
+}
+
+#[cfg(all(test, feature = "gcp-auth"))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::gcp::on_a_task_of_its_own;
+    use super::{TokenFuture, TokenSource};
+    use crate::client::http::Request;
+    use crate::client::{Client, Error, Transport, TransportFuture};
+
+    /// A token source that blocks its thread, as `gcp_auth` does while the
+    /// `gcloud` tool runs.
+    struct Blocking;
+
+    impl TokenSource for Blocking {
+        fn access_token(&self) -> TokenFuture<'_> {
+            on_a_task_of_its_own(async {
+                std::thread::sleep(Duration::from_millis(1500));
+                Ok("test-token".to_owned())
+            })
+        }
+    }
+
+    /// A transport that is never reached.
+    struct Unreached;
+
+    impl Transport for Unreached {
+        fn send(&self, _: Request<Vec<u8>>) -> TransportFuture<'_> {
+            unreachable!("no token, so no request")
+        }
+    }
+
+    /// Sets a flag when it is dropped.
+    struct Flag(Arc<AtomicBool>);
+
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A token source whose renewal never ends, and that says when the
+    /// renewal is dropped.
+    struct Renewing(Arc<AtomicBool>);
+
+    impl TokenSource for Renewing {
+        fn access_token(&self) -> TokenFuture<'_> {
+            let flag = Flag(Arc::clone(&self.0));
+            on_a_task_of_its_own(async move {
+                let _flag = flag;
+                std::future::pending::<()>().await;
+                Ok("test-token".to_owned())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cancels_the_task_of_a_token_it_stops_waiting_for() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let client = Client::builder()
+            .token_source(Renewing(Arc::clone(&dropped)))
+            .transport(Unreached)
+            .token_timeout(Duration::from_millis(50))
+            .build()
+            .unwrap();
+
+        let error = client
+            .app("com.some.thing")
+            .orders()
+            .get("GPA.1111")
+            .await
+            .unwrap_err();
+        // The cancelled task is dropped the next time the runtime gets to it.
+        for _ in 0..100 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(error.is_timeout(), "{error:?}");
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ends_a_request_whose_token_source_blocks_its_task() {
+        let client = Client::builder()
+            .token_source(Blocking)
+            .transport(Unreached)
+            .token_timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let started = Instant::now();
+
+        let error = client
+            .app("com.some.thing")
+            .orders()
+            .get("GPA.1111")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Auth(_)), "{error:?}");
+        assert!(error.is_timeout(), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
