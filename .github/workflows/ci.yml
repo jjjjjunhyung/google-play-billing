@@ -28,8 +28,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
-      # The client without a transport of its own has code of its own.
+      # The client without a transport of its own has code of its own, and so
+      # has the push verifier without it.
       - run: cargo clippy --all-targets --no-default-features --features client -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features --features push-auth -- -D warnings
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
@@ -50,6 +52,8 @@ jobs:
       - run: cargo test --no-default-features --features client
       - run: cargo test --no-default-features --features gcp-auth
       - run: cargo test --no-default-features --features reqwest
+      # The push verifier with a transport of the caller's own.
+      - run: cargo test --no-default-features --features push-auth
 
   wasm:
     name: parsing half on wasm32-unknown-unknown
