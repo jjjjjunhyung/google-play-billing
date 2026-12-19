@@ -8,13 +8,14 @@ use http::Method;
 use url::Url;
 
 use super::error::{Blotter, Secret};
-use super::{Client, Error};
+use super::{Client, Error, Operation};
 
 /// Reads the body of a success response into the value a call answers with.
 pub(crate) type Decoder<T> = fn(&[u8], &mut Blotter<'_>) -> Result<T, Error>;
 
 /// A request that is ready to be sent.
 pub(crate) struct Prepared {
+    pub(crate) operation: Operation,
     pub(crate) method: Method,
     pub(crate) url: Url,
     pub(crate) body: Option<String>,
@@ -91,6 +92,7 @@ impl<'a, T> Call<'a, T> {
         read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<R, Error>,
     ) -> Result<R, Error> {
         let Prepared {
+            operation,
             method,
             url,
             body,
@@ -100,7 +102,9 @@ impl<'a, T> Call<'a, T> {
             Some(token) => Secret::PurchaseToken(token),
             None => Secret::None,
         };
-        self.client.send(method, url, body, secret, read).await
+        self.client
+            .send(operation, method, url, body, secret, read)
+            .await
     }
 }
 

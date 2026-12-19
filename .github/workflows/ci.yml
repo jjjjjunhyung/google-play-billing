@@ -99,6 +99,39 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  semver:
+    name: no breaking change since the last release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # Compares the public API with the latest release on crates.io. Within
+      # 0.2 a release only adds, as the Stability section of the README says.
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          release-type: minor
+      # The run above sees the API only with every feature on. Each feature on
+      # its own, and none, catch an item that moves behind another feature.
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          release-type: minor
+          feature-group: only-explicit-features
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          release-type: minor
+          feature-group: only-explicit-features
+          features: client
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          release-type: minor
+          feature-group: only-explicit-features
+          features: reqwest
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          release-type: minor
+          feature-group: only-explicit-features
+          features: gcp-auth
+
   minimal-versions:
     name: minimum dependency versions
     runs-on: ubuntu-latest

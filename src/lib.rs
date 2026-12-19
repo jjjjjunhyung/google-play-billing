@@ -37,6 +37,9 @@
 //!
 //! # async fn example(client: Client, body: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 //! let notification = PushEnvelope::from_slice(body)?.notification()?;
+//! if notification.package_name != "com.example.app" {
+//!     return Ok(()); // Not one of your apps.
+//! }
 //! let app = client.app(&notification.package_name);
 //!
 //! if let Notification::Subscription(change) = &notification.payload {
@@ -67,8 +70,8 @@
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
 //! That half also builds for `wasm32-unknown-unknown`. With `client` alone
-//! the crate has no TLS stack either, and sends nothing until it is given a
-//! transport.
+//! the crate has no TLS stack either, and a client starts from
+//! `Client::with_transport`, which hands it the transport it sends through.
 //!
 //! # Compatibility
 //!

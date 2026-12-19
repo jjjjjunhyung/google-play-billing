@@ -45,6 +45,8 @@ tokio = { version = "1.47", default-features = false, features = ["time"], optio
 url = { version = "2.5", optional = true }
 
 [dev-dependencies]
+# To watch what reqwest logs about its connections.
+log = { version = "0.4.21", features = ["std"] }
 tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "time"] }
 wiremock = "0.6"
 

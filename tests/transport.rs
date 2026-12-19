@@ -8,10 +8,14 @@ use std::time::Duration;
 
 use google_play_billing::client::http::{self, Request, Response, StatusCode};
 use google_play_billing::client::{
-    Client, Error, ResponseBody, StaticToken, TokenFuture, TokenSource, Transport, TransportError,
-    TransportFuture,
+    Client, Error, Operation, ResponseBody, StaticToken, TokenFuture, TokenSource, Transport,
+    TransportError, TransportFuture, VoidedPurchasesQuery,
 };
-use google_play_billing::purchases::SubscriptionState;
+use google_play_billing::orders::{OrdersReviewRefundRequest, RefundPreference};
+use google_play_billing::purchases::{
+    CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
+    RevocationContext, SchedulePlanTransitionRequest, SubscriptionState,
+};
 use serde_json::json;
 
 const PACKAGE: &str = "com.some.thing";
@@ -99,9 +103,8 @@ fn never_arriving() -> ResponseBody<'static> {
 }
 
 fn client_with(fake: &Arc<Fake>) -> Client {
-    Client::builder()
+    Client::with_transport(Shared(Arc::clone(fake)))
         .token_source(StaticToken::new("SECRET_ACCESS_TOKEN"))
-        .transport(Shared(Arc::clone(fake)))
         .base_url(BASE_URL)
         .build()
         .expect("the client should build")
@@ -179,6 +182,124 @@ async fn hands_the_transport_the_body_of_a_request_that_has_one() {
     assert_eq!(consumption.headers()["content-length"], "0");
     assert!(!consumption.headers().contains_key("content-type"));
     assert!(consumption.body().is_empty());
+}
+
+#[tokio::test]
+async fn names_each_request_by_the_method_it_calls() {
+    let fake = Fake::with_status(200, "{}");
+    let client = client_with(&fake);
+    let app = client.app(PACKAGE);
+    let subscriptions = app.subscriptions();
+    const TOKEN: &str = "SECRET_PURCHASE_TOKEN";
+
+    // Each method once. What they answer does not matter here.
+    let _ = subscriptions.get(TOKEN).raw().await;
+    let _ = subscriptions.acknowledge("monthly001", TOKEN).await;
+    let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    let _ = subscriptions.cancel(TOKEN, &cancellation).await;
+    let _ = subscriptions
+        .revoke(TOKEN, &RevocationContext::full_refund())
+        .await;
+    let deferral = DeferralContext::new(Duration::from_secs(86_400), "etag-1");
+    let _ = subscriptions.defer(TOKEN, &deferral).raw().await;
+    let scheduling = SchedulePlanTransitionRequest::tentative(
+        "student_plan",
+        "2027-03-01T00:00:00Z".parse().unwrap(),
+    );
+    let _ = subscriptions
+        .schedule_plan_transition(TOKEN, &scheduling)
+        .raw()
+        .await;
+    let cancelling = CancelPlanTransitionRequest::new("student_plan");
+    let _ = subscriptions
+        .cancel_plan_transition(TOKEN, &cancelling)
+        .await;
+    let _ = subscriptions
+        .activate_offer_targeting(TOKEN, "winback")
+        .await;
+    let _ = subscriptions
+        .deactivate_offer_targeting(TOKEN, "winback")
+        .await;
+    let _ = app.products().get(TOKEN).raw().await;
+    let _ = app.products().acknowledge("sword_001", TOKEN).await;
+    let _ = app.products().consume("sword_001", TOKEN).await;
+    let _ = app
+        .voided_purchases()
+        .list(&VoidedPurchasesQuery::new())
+        .raw()
+        .await;
+    let _ = app.orders().get("GPA.1111").raw().await;
+    let _ = app.orders().batch_get(&["GPA.1111"]).raw().await;
+    let _ = app.orders().refund("GPA.1111").await;
+    let review = OrdersReviewRefundRequest::new("REFUND_TOKEN", RefundPreference::Neutral);
+    let _ = app.orders().review_refund("GPA.1111", &review).await;
+
+    let requests = fake.requests();
+    let named: Vec<(&str, bool)> = requests
+        .iter()
+        .map(|request| {
+            let operation = request
+                .extensions()
+                .get::<Operation>()
+                .expect("every request names its operation");
+            // The template holds no value of the request, and filling it in
+            // gives the path the request went to.
+            let template = operation.path_template();
+            assert!(!template.contains(TOKEN), "{template}");
+            let filled = template
+                .replace("{packageName}", PACKAGE)
+                .replace("{token}", TOKEN)
+                .replace("{purchaseToken}", TOKEN)
+                .replace("{subscriptionId}", "monthly001")
+                .replace("{productId}", "sword_001")
+                .replace("{orderId}", "GPA.1111");
+            assert_eq!(request.uri().path(), format!("/{filled}"));
+            assert_eq!(
+                operation.changes_state(),
+                request.method() == http::Method::POST,
+                "{}",
+                operation.id()
+            );
+            (operation.id(), operation.changes_state())
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("androidpublisher.purchases.subscriptionsv2.get", false),
+            ("androidpublisher.purchases.subscriptions.acknowledge", true),
+            ("androidpublisher.purchases.subscriptionsv2.cancel", true),
+            ("androidpublisher.purchases.subscriptionsv2.revoke", true),
+            ("androidpublisher.purchases.subscriptionsv2.defer", true),
+            (
+                "androidpublisher.purchases.subscriptionsv2.scheduleplantransition",
+                true
+            ),
+            (
+                "androidpublisher.purchases.subscriptionsv2.cancelplantransition",
+                true
+            ),
+            (
+                "androidpublisher.purchases.subscriptionsv2.activateoffertargeting",
+                true
+            ),
+            (
+                "androidpublisher.purchases.subscriptionsv2.deactivateoffertargeting",
+                true
+            ),
+            (
+                "androidpublisher.purchases.productsv2.getproductpurchasev2",
+                false
+            ),
+            ("androidpublisher.purchases.products.acknowledge", true),
+            ("androidpublisher.purchases.products.consume", true),
+            ("androidpublisher.purchases.voidedpurchases.list", false),
+            ("androidpublisher.orders.get", false),
+            ("androidpublisher.orders.batchget", false),
+            ("androidpublisher.orders.refund", true),
+            ("androidpublisher.orders.reviewrefund", true),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -486,15 +607,14 @@ impl Transport for Slow {
 #[tokio::test]
 async fn gives_the_head_and_the_body_of_a_response_one_time_limit() {
     let client_with_slow = |head, body| {
-        Client::builder()
-            .token_source(StaticToken::new("test-token"))
-            .transport(Slow {
-                head: Duration::from_millis(head),
-                body: Duration::from_millis(body),
-            })
-            .timeout(Duration::from_millis(300))
-            .build()
-            .unwrap()
+        Client::with_transport(Slow {
+            head: Duration::from_millis(head),
+            body: Duration::from_millis(body),
+        })
+        .token_source(StaticToken::new("test-token"))
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap()
     };
 
     // Each part is within the limit, and the two together are not.
@@ -519,16 +639,15 @@ async fn gives_the_head_and_the_body_of_a_response_one_time_limit() {
 async fn takes_a_time_limit_of_more_than_thirty_years_for_none() {
     // The answer takes a moment, so the timer would be set.
     let a_thousand_years = Duration::from_secs(1000 * 365 * 24 * 60 * 60);
-    let client = Client::builder()
-        .token_source(StaticToken::new("test-token"))
-        .transport(Slow {
-            head: Duration::from_millis(10),
-            body: Duration::from_millis(10),
-        })
-        .timeout(a_thousand_years)
-        .token_timeout(a_thousand_years)
-        .build()
-        .unwrap();
+    let client = Client::with_transport(Slow {
+        head: Duration::from_millis(10),
+        body: Duration::from_millis(10),
+    })
+    .token_source(StaticToken::new("test-token"))
+    .timeout(a_thousand_years)
+    .token_timeout(a_thousand_years)
+    .build()
+    .unwrap();
 
     let purchase = client
         .app(PACKAGE)
@@ -543,9 +662,8 @@ async fn takes_a_time_limit_of_more_than_thirty_years_for_none() {
 #[tokio::test]
 async fn takes_a_time_limit_too_long_to_add_to_the_time_now_for_none() {
     let fake = Fake::with_status(200, PURCHASE);
-    let client = Client::builder()
+    let client = Client::with_transport(Shared(Arc::clone(&fake)))
         .token_source(StaticToken::new("test-token"))
-        .transport(Shared(Arc::clone(&fake)))
         .timeout(Duration::MAX)
         .token_timeout(Duration::MAX)
         .build()
@@ -588,9 +706,8 @@ async fn takes_a_success_status_for_done_also_when_the_time_runs_out_on_the_body
     // Google Play refunded the order and said so. The rest of the answer is
     // still on its way when the time limit runs out.
     let fake = Fake::answering(|| Ok(head(200, never_arriving())));
-    let client = Client::builder()
+    let client = Client::with_transport(Shared(Arc::clone(&fake)))
         .token_source(StaticToken::new("test-token"))
-        .transport(Shared(Arc::clone(&fake)))
         .timeout(Duration::from_millis(50))
         .build()
         .unwrap();
@@ -637,9 +754,8 @@ async fn keeps_the_status_and_the_wait_of_an_error_whose_body_broke_off() {
 
 #[tokio::test]
 async fn gives_up_on_a_transport_that_takes_too_long() {
-    let client = Client::builder()
+    let client = Client::with_transport(Silent)
         .token_source(StaticToken::new("test-token"))
-        .transport(Silent)
         .timeout(Duration::from_millis(50))
         .build()
         .unwrap();
@@ -659,9 +775,8 @@ async fn gives_up_on_a_transport_that_takes_too_long() {
 #[tokio::test]
 async fn gives_up_on_an_access_token_that_takes_too_long() {
     let fake = Fake::with_status(200, PURCHASE);
-    let client = Client::builder()
+    let client = Client::with_transport(Shared(Arc::clone(&fake)))
         .token_source(Stuck)
-        .transport(Shared(Arc::clone(&fake)))
         .token_timeout(Duration::from_millis(50))
         .build()
         .unwrap();
@@ -685,9 +800,8 @@ async fn gives_up_on_an_access_token_that_takes_too_long() {
 #[tokio::test]
 async fn refuses_an_access_token_a_header_cannot_hold() {
     let fake = Fake::with_status(200, PURCHASE);
-    let client = Client::builder()
+    let client = Client::with_transport(Shared(Arc::clone(&fake)))
         .token_source(StaticToken::new("SECRET\nTOKEN"))
-        .transport(Shared(Arc::clone(&fake)))
         .build()
         .unwrap();
 
@@ -721,6 +835,8 @@ fn a_call_and_what_it_answers_can_move_between_threads() {
 #[cfg(not(feature = "reqwest"))]
 #[test]
 fn build_needs_a_transport_without_the_reqwest_feature() {
+    // What the deprecation of `Client::builder` warns about there.
+    #[allow(deprecated)]
     let error = Client::builder()
         .token_source(StaticToken::new("test-token"))
         .build()

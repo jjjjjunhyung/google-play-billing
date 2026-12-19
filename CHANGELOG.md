@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `client`: every request a transport is handed carries an `Operation`
+  among its extensions: the ID of the method it calls, its path with
+  placeholders in place of the values of the request, and whether the
+  method changes something. Logs and metrics can name a request by it
+  rather than by its URL, which holds the purchase token, and a transport
+  can tell a request it may send again.
+- `client`: `Client::with_transport` starts building a client that sends its
+  requests through the given transport.
+- `client`: `ReqwestTransport::from_builder` makes the default transport from
+  a `reqwest` client builder set up for a proxy, the pool of connections or
+  TLS. Whatever the builder says, the transport follows no redirect, logs no
+  bytes of its connections and sends each request once. `client::reqwest`
+  re-exports `reqwest`.
+- Documentation: authenticating the pushes of a push subscription, handling
+  a notification twice, and sending requests again, inside a transport and
+  around a call.
+
+### Deprecated
+
+- `client`: without the `reqwest` feature, `Client::builder`, in favor of
+  `Client::with_transport`. A client without a transport then shows when
+  the code is compiled instead of when the client is built.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
