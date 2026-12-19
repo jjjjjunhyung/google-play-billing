@@ -1,6 +1,6 @@
 [package]
 name = "google-play-billing"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Unofficial server-side library for Google Play Billing: verify Android in-app purchases and subscriptions, and parse real-time developer notifications (RTDN)"
