@@ -1,0 +1,135 @@
+//! A push endpoint for real-time developer notifications, on axum.
+//!
+//! It checks the token Pub/Sub sends with each push, parses the
+//! notification and fetches the purchase it names. It only reads: recording
+//! the purchase for its user and acknowledging it take a store of your own,
+//! and the README shows the order of those steps. Run it with the settings of
+//! the push subscription and the key of a service account that can call the
+//! Google Play Developer API:
+//!
+//! ```text
+//! PUSH_AUDIENCE=https://example.com/rtdn \
+//! PUSH_SERVICE_ACCOUNT=rtdn-push@my-project.iam.gserviceaccount.com \
+//! GOOGLE_PLAY_KEY=service-account.json \
+//! cargo run --example push_endpoint --features push-auth
+//! ```
+
+use std::env;
+
+use axum::Router;
+use axum::body::to_bytes;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::http::header::AUTHORIZATION;
+use axum::routing::post;
+use google_play_billing::client::{Client, Error};
+use google_play_billing::rtdn::{DeveloperNotification, Notification, PushEnvelope, PushVerifier};
+
+/// The largest body read. A notification takes well under a kilobyte.
+const LARGEST_BODY: usize = 64 * 1024;
+
+/// What the requests share. Both are cheap to clone.
+#[derive(Clone)]
+struct App {
+    verifier: PushVerifier,
+    client: Client,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let verifier = PushVerifier::builder()
+        .audience(env::var("PUSH_AUDIENCE")?)
+        .service_account(env::var("PUSH_SERVICE_ACCOUNT")?)
+        .build()?;
+    let client = Client::builder()
+        .service_account_file(env::var("GOOGLE_PLAY_KEY")?)?
+        .build()?;
+    let app = Router::new()
+        .route("/rtdn", post(push))
+        .with_state(App { verifier, client });
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Takes one push. An answer with a success status acknowledges it, and any
+/// other answer makes Pub/Sub send it again later.
+async fn push(State(app): State<App>, request: Request) -> StatusCode {
+    let (head, body) = request.into_parts();
+    let authorization = head
+        .headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    match app.verifier.verify(authorization).await {
+        Ok(_) => {}
+        Err(error) if error.is_rejection() => return StatusCode::UNAUTHORIZED,
+        // Google's public keys could not be fetched.
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
+    }
+
+    // The body is read only for a push that checks out.
+    let Ok(body) = to_bytes(body, LARGEST_BODY).await else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let parsed = PushEnvelope::from_slice(&body).and_then(|envelope| envelope.notification());
+    let notification = match parsed {
+        Ok(notification) => notification,
+        // It would not parse when Pub/Sub sends it again either.
+        Err(error) => {
+            eprintln!("dropping a push that does not parse: {error}");
+            return StatusCode::NO_CONTENT;
+        }
+    };
+    if notification.package_name != "com.example.app" {
+        return StatusCode::NO_CONTENT;
+    }
+
+    match handle(&app.client, &notification).await {
+        Ok(()) => StatusCode::NO_CONTENT,
+        // Google does not know the purchase token, or no longer: trying again
+        // would not help.
+        Err(Error::Api(error)) if error.is_not_found() || error.is_gone() => {
+            eprintln!("dropping a notification: {error}");
+            StatusCode::NO_CONTENT
+        }
+        // Anything else, such as a time limit that ran out or a service
+        // account without the permission, may pass later.
+        Err(error) => {
+            eprintln!("handling a notification failed: {error}");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
+}
+
+/// Fetches the purchase a notification names and says what state it is in.
+///
+/// A backend records the purchase here, for the user it belongs to, and only
+/// then acknowledges it, or consumes a product that can be bought again.
+/// Google Play refunds a purchase left unacknowledged for three days.
+/// Handling the same notification twice must change nothing, as Pub/Sub can
+/// deliver a message more than once.
+async fn handle(client: &Client, notification: &DeveloperNotification) -> Result<(), Error> {
+    let app = client.app(&notification.package_name);
+    match &notification.payload {
+        Notification::Subscription(change) => {
+            let purchase = app.subscriptions().get(&change.purchase_token).await?;
+            println!(
+                "subscription: gives access {}, needs acknowledgement {}",
+                purchase.grants_access(),
+                purchase.needs_acknowledgement(),
+            );
+        }
+        Notification::OneTimeProduct(change) => {
+            let purchase = app.products().get(&change.purchase_token).await?;
+            println!(
+                "one-time product: purchased {}, needs acknowledgement {}",
+                purchase.is_purchased(),
+                purchase.needs_acknowledgement(),
+            );
+        }
+        Notification::Test(_) => println!("Pub/Sub is wired up"),
+        _ => {}
+    }
+    Ok(())
+}

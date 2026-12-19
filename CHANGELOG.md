@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Feature `push-auth`: `rtdn::PushVerifier` checks the token Pub/Sub sends
+  with each push of a push subscription that has authentication turned on:
+  that one of Google's public keys signed it with RS256, that Google issued
+  it, that its audience and its service account are those of the
+  subscription, and that it is valid now, with a minute for the clocks to be
+  apart. It fetches Google's public keys through a transport and keeps them
+  for what is left of the `max-age` of Google's answer, from a minute to a
+  day: for a minute if the answer says not to keep them, and for an hour if
+  it gives no `max-age`. For a key it does not have it fetches them again at
+  most once a minute. `PushAuthError::is_rejection` tells a push it
+  turned away from one it could not check.
+- `examples/push_endpoint.rs`: a push endpoint on axum that checks the token,
+  parses the notification and fetches the purchase. It only reads, and leaves
+  recording and acknowledging the purchase to a store of your own.
+
 ## [0.2.1] - 2026-12-19
 
 ### Added

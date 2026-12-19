@@ -21,6 +21,11 @@
 ///
 /// It also says whether the method changes something, which tells a
 /// transport whether sending a request again can do harm.
+///
+/// The push verifier of the `push-auth` feature puts one into its requests
+/// too. They fetch the public keys Google signs the tokens of pushes with,
+/// from `https://www.googleapis.com/oauth2/v3/certs`, as the operation
+/// `oauth2.v3.certs`, which changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Operation {
     id: &'static str,
@@ -30,7 +35,8 @@ pub struct Operation {
 
 impl Operation {
     /// The ID of the method in Google's description of the API, such as
-    /// `androidpublisher.purchases.subscriptionsv2.get`.
+    /// `androidpublisher.purchases.subscriptionsv2.get`, or
+    /// `oauth2.v3.certs` for the public keys a push verifier fetches.
     pub fn id(&self) -> &'static str {
         self.id
     }
@@ -38,7 +44,8 @@ impl Operation {
     /// The path of the method, with a placeholder in braces for each value a
     /// request fills in, such as
     /// `androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}`.
-    /// It follows the base URL of the client.
+    /// It follows the base URL of the client, or `https://www.googleapis.com/`
+    /// for the public keys a push verifier fetches.
     pub fn path_template(&self) -> &'static str {
         self.path_template
     }
@@ -147,4 +154,9 @@ pub(crate) mod methods {
         "androidpublisher.orders.reviewrefund",
         "androidpublisher/v3/applications/{packageName}/orders/{orderId}:reviewrefund",
     );
+
+    /// Not a method of the API: the public keys Google signs the tokens of
+    /// pushes with, which a push verifier fetches.
+    #[cfg(feature = "push-auth")]
+    pub(crate) const GOOGLE_PUBLIC_KEYS: Operation = fetching("oauth2.v3.certs", "oauth2/v3/certs");
 }

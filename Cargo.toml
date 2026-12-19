@@ -23,9 +23,15 @@ client = ["dep:http", "dep:serde_path_to_error", "dep:tokio", "dep:url"]
 reqwest = ["client", "dep:reqwest", "reqwest/rustls"]
 # Access tokens from a service account key or Application Default Credentials.
 gcp-auth = ["client", "dep:gcp_auth", "gcp_auth/aws-lc-rs", "tokio/rt"]
+# Checks the token Pub/Sub sends with each push, against the public keys
+# Google signs it with, which it fetches through the transport of the client.
+push-auth = ["client", "dep:aws-lc-rs", "tokio/sync"]
 
 # The lower bounds are checked by the minimal-versions job in CI.
 [dependencies]
+# The signatures of the tokens of pushes. The feature picks the crypto, so
+# that another choice can be added later.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
 base64 = "0.23"
 # The features pick the crypto, so that another choice can be added later.
 gcp_auth = { version = "0.13", default-features = false, optional = true }
@@ -45,10 +51,16 @@ tokio = { version = "1.47", default-features = false, features = ["time"], optio
 url = { version = "2.5", optional = true }
 
 [dev-dependencies]
+# The push endpoint of examples/push_endpoint.rs.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # To watch what reqwest logs about its connections.
 log = { version = "0.4.21", features = ["std"] }
-tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.47", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }
 wiremock = "0.6"
+
+[[example]]
+name = "push_endpoint"
+required-features = ["push-auth", "reqwest", "gcp-auth"]
 
 [lints.rust]
 missing_docs = "warn"

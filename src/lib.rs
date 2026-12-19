@@ -8,7 +8,8 @@
 //! # What is here
 //!
 //! - [`rtdn`]: parsing of real-time developer notifications, the Cloud Pub/Sub
-//!   messages Google Play sends when a purchase changes.
+//!   messages Google Play sends when a purchase changes. With the `push-auth`
+//!   feature, also the check of the token Pub/Sub sends with a push.
 //! - [`purchases`]: the subscription and one-time product purchase resources
 //!   of the Google Play Developer API, with the checks a backend needs: does
 //!   the purchase give access, does it still need to be acknowledged. Also
@@ -67,6 +68,9 @@
 //! - `gcp-auth` (on by default): access tokens from a service account key or
 //!   from Application Default Credentials, through the `gcp_auth` crate.
 //!   Turns `client` on.
+//! - `push-auth`: `rtdn::PushVerifier`, which checks the token Pub/Sub sends
+//!   with each push against Google's public keys. It fetches the keys through
+//!   a transport, and checks signatures with `aws-lc-rs`. Turns `client` on.
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
 //! That half also builds for `wasm32-unknown-unknown`. With `client` alone
@@ -97,7 +101,12 @@ pub use unknown::{UnknownCode, UnknownValue};
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 // Compiles the code blocks of the README as doctests. They use the client,
-// with its transport and with a service account key.
-#[cfg(all(doctest, feature = "reqwest", feature = "gcp-auth"))]
+// with its transport and with a service account key, and the push verifier.
+#[cfg(all(
+    doctest,
+    feature = "reqwest",
+    feature = "gcp-auth",
+    feature = "push-auth"
+))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;

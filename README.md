@@ -21,7 +21,7 @@ notifications that tell when a purchase changes.
 
 - **Real-time developer notifications.** Parses the Cloud Pub/Sub messages
   Google Play sends when a purchase changes, from a push or a pull
-  subscription.
+  subscription, and checks the token Pub/Sub sends with a push.
 - **Purchase resources.** Typed subscription and one-time product purchases,
   with the checks a backend needs: does the purchase give access, does it
   still need to be acknowledged.
@@ -52,6 +52,13 @@ To parse notifications and purchases without the HTTP client:
 ```toml
 [dependencies]
 google-play-billing = { version = "0.2", default-features = false }
+```
+
+To check the token of each push as well:
+
+```toml
+[dependencies]
+google-play-billing = { version = "0.2.2", features = ["push-auth"] }
 ```
 
 ## Example
@@ -117,7 +124,41 @@ sends with each push before you parse the body: that one of Google's keys
 signed it, that Google issued it (`https://accounts.google.com` or
 `accounts.google.com`), that its audience is the one set on the subscription,
 that its email is the service account set there and is verified, and that it
-has not expired. The crate does not check it itself.
+has not expired. With the `push-auth` feature, `PushVerifier` makes these
+checks:
+
+```rust,no_run
+use google_play_billing::client::Error;
+use google_play_billing::rtdn::PushVerifier;
+
+fn verifier() -> Result<PushVerifier, Error> {
+    PushVerifier::builder()
+        // As set on the push subscription. Where no audience is set there,
+        // Pub/Sub uses the URL of the push endpoint.
+        .audience("https://example.com/rtdn")
+        .service_account("rtdn-push@my-project.iam.gserviceaccount.com")
+        .build()
+}
+
+/// The status to answer a push with if its token does not check out.
+async fn turn_away(verifier: &PushVerifier, authorization: Option<&str>) -> Option<u16> {
+    match verifier.verify(authorization.unwrap_or_default()).await {
+        Ok(_) => None,
+        Err(error) if error.is_rejection() => Some(401),
+        // Google's public keys could not be fetched.
+        Err(_) => Some(503),
+    }
+}
+```
+
+It fetches Google's public keys and keeps them for what is left of the
+`max-age` of Google's answer, from a minute to a day: for a minute if the
+answer says not to keep them, and for an hour if it gives no `max-age`. A
+token that passes says that Google made it for that audience and that service
+account, and nothing about the body, so give the endpoint an audience of its
+own.
+[`examples/push_endpoint.rs`](examples/push_endpoint.rs) puts the pieces
+together in an endpoint on axum.
 
 The handler acts on the purchase it fetches, not on the notification: it
 checks the package name and finds the user from the purchase. Handling the
@@ -380,7 +421,9 @@ method it calls, its path with placeholders in place of the values, and
 whether it changes something. With the `client` feature alone, a client
 starts from `Client::with_transport`. To set up `reqwest` yourself, for a
 proxy, the pool of connections or TLS, make the default transport with
-`ReqwestTransport::from_builder`.
+`ReqwestTransport::from_builder`. A `PushVerifier` takes a transport the same
+way, through `PushVerifier::with_transport`, and its requests for Google's
+public keys carry the operation `oauth2.v3.certs`.
 
 A transport hands back the head of a response as soon as it arrives, with a
 `ResponseBody` that reads the rest, so that a body that breaks off does not
@@ -396,6 +439,10 @@ server.
 - `gcp-auth` (on by default): access tokens through the `gcp_auth` crate.
 - `client`: the HTTP client without a transport of its own. Both features
   above turn it on.
+- `push-auth`: `rtdn::PushVerifier`, which checks the token Pub/Sub sends
+  with each push. It fetches Google's public keys through a transport, the
+  one of the `reqwest` feature unless it is given another, and checks
+  signatures with `aws-lc-rs`. Turns `client` on.
 
 The client runs on a Tokio runtime that has the time driver, and the I/O
 driver for the `reqwest` transport and the `gcp-auth` tokens, as the one

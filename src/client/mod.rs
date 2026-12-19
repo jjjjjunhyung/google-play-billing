@@ -122,8 +122,9 @@ pub use transport::{ResponseBody, Transport, TransportError, TransportFuture};
 pub use http;
 
 use call::{Decoder, Prepared};
-use error::{Blotter, Secret, TimedOut};
-use operation::methods;
+pub(crate) use error::TimedOut;
+use error::{Blotter, Secret};
+pub(crate) use operation::methods;
 
 use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
@@ -134,7 +135,7 @@ use crate::purchases::{
 
 const DEFAULT_BASE_URL: &str = "https://androidpublisher.googleapis.com/";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-const USER_AGENT: &str = concat!("google-play-billing-rs/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("google-play-billing-rs/", env!("CARGO_PKG_VERSION"));
 
 /// The body of a request that takes a JSON object and sets none of its
 /// members.
@@ -259,7 +260,7 @@ impl Client {
 /// When a time limit that starts now runs out. A limit of more than thirty
 /// years is no limit: the timer could not keep it, as it rounds a time up and
 /// has an end of its own.
-fn deadline(limit: Duration) -> Option<tokio::time::Instant> {
+pub(crate) fn deadline(limit: Duration) -> Option<tokio::time::Instant> {
     const LONGEST: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
     if limit > LONGEST {
         return None;
@@ -269,7 +270,10 @@ fn deadline(limit: Duration) -> Option<tokio::time::Instant> {
 
 /// Waits for `future` until `deadline`, if there is one. Gives nothing if the
 /// deadline comes first.
-async fn within<F: Future>(deadline: Option<tokio::time::Instant>, future: F) -> Option<F::Output> {
+pub(crate) async fn within<F: Future>(
+    deadline: Option<tokio::time::Instant>,
+    future: F,
+) -> Option<F::Output> {
     match deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, future).await.ok(),
         None => Some(future.await),
@@ -472,15 +476,15 @@ impl ClientBuilder {
     }
 }
 
-/// The transport of a client that was given none.
+/// The transport of a client, or of a push verifier, that was given none.
 #[cfg(feature = "reqwest")]
-fn default_transport() -> Result<Box<dyn Transport>, Error> {
+pub(crate) fn default_transport() -> Result<Box<dyn Transport>, Error> {
     Ok(Box::new(ReqwestTransport::new()?))
 }
 
-/// The transport of a client that was given none.
+/// The transport of a client, or of a push verifier, that was given none.
 #[cfg(not(feature = "reqwest"))]
-fn default_transport() -> Result<Box<dyn Transport>, Error> {
+pub(crate) fn default_transport() -> Result<Box<dyn Transport>, Error> {
     Err(Error::Configuration(
         "no transport was set, and the `reqwest` feature that provides one is off".into(),
     ))

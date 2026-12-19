@@ -1,8 +1,8 @@
 //! Real-time developer notifications (RTDN).
 //!
 //! Google Play publishes a [`DeveloperNotification`] to a Cloud Pub/Sub topic
-//! each time a purchase changes. This module parses those messages. It needs no
-//! network access and no credentials.
+//! each time a purchase changes. This module parses those messages. Parsing
+//! needs no network access and no credentials.
 //!
 //! A notification says only *that* a purchase changed. Google's guidance is to
 //! call the Google Play Developer API after every notification to get the
@@ -51,7 +51,12 @@
 //! Google issued it (`https://accounts.google.com` or `accounts.google.com`),
 //! that its audience is the one set on the subscription, that its email is
 //! the service account set there and is verified, and that it has not
-//! expired. This crate does not check the token itself.
+//! expired.
+#![cfg_attr(feature = "push-auth", doc = "[`PushVerifier`] makes those checks.")]
+#![cfg_attr(
+    not(feature = "push-auth"),
+    doc = "`PushVerifier`, behind the `push-auth` feature, makes those checks."
+)]
 //!
 //! A notification says only that a purchase changed, so act on the purchase
 //! you fetch, not on the notification: check that the package name is one of
@@ -90,6 +95,8 @@
 //! identify a purchase or its buyer. The `Debug` output of a notification
 //! contains them, so keep it out of your logs.
 
+#[cfg(feature = "push-auth")]
+mod auth;
 mod pubsub;
 mod types;
 
@@ -101,6 +108,8 @@ use serde_json::{Map, Value};
 
 use crate::BoxError;
 
+#[cfg(feature = "push-auth")]
+pub use auth::{PushAuthError, PushToken, PushVerifier, PushVerifierBuilder};
 pub use pubsub::{PubsubMessage, PushEnvelope};
 pub use types::{
     OneTimeProductNotification, OneTimeProductNotificationType, PendingRefundReviewNotification,
