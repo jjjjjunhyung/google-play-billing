@@ -8,8 +8,8 @@
 //! refund reviews. It needs an OAuth 2.0 access token for an account that
 //! has access to the app in the Play Console, usually a service account.
 //!
-#![cfg_attr(feature = "gcp-auth", doc = "```no_run")]
-#![cfg_attr(not(feature = "gcp-auth"), doc = "```ignore")]
+#![cfg_attr(all(feature = "reqwest", feature = "gcp-auth"), doc = "```no_run")]
+#![cfg_attr(not(all(feature = "reqwest", feature = "gcp-auth")), doc = "```ignore")]
 //! use google_play_billing::client::Client;
 //!
 //! # async fn example() -> Result<(), google_play_billing::client::Error> {
@@ -66,7 +66,8 @@
 //! may have been. The transport of the `reqwest` feature sends a request a
 //! second time only when the server did not take the first: the connection
 //! had closed before the request went out, or the server turned the request
-//! away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`).
+//! away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`). One made
+//! with `ReqwestTransport::from_builder` sends each request once.
 //!
 //! A method that changes something, such as an acknowledgement, a
 //! cancellation or a refund, is done once Google Play answers with a success
@@ -90,6 +91,7 @@ mod auth;
 mod call;
 mod error;
 mod members;
+mod operation;
 mod transport;
 
 use std::fmt;
@@ -107,6 +109,11 @@ use url::Url;
 pub use auth::{SCOPE, StaticToken, TokenFuture, TokenSource};
 pub use call::{Call, RawResponse};
 pub use error::{ApiError, Error, ErrorReason};
+pub use operation::Operation;
+/// The `reqwest` crate, whose client builder
+/// [`ReqwestTransport::from_builder`] takes.
+#[cfg(feature = "reqwest")]
+pub use reqwest;
 #[cfg(feature = "reqwest")]
 pub use transport::ReqwestTransport;
 pub use transport::{ResponseBody, Transport, TransportError, TransportFuture};
@@ -116,6 +123,7 @@ pub use http;
 
 use call::{Decoder, Prepared};
 use error::{Blotter, Secret, TimedOut};
+use operation::methods;
 
 use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
@@ -152,14 +160,31 @@ struct Inner {
 
 impl Client {
     /// Starts building a client.
+    ///
+    /// The client sends its requests through the transport of the `reqwest`
+    /// feature unless it is given another. Without that feature there is no
+    /// transport to fall back on, and this method is deprecated there: start
+    /// from [`with_transport`](Self::with_transport), so that a missing
+    /// transport shows when the code is compiled rather than when the client
+    /// is built.
+    #[cfg_attr(
+        not(feature = "reqwest"),
+        deprecated(
+            note = "without the `reqwest` feature a client has no transport of its own: start from `Client::with_transport`, or turn the feature on"
+        )
+    )]
     pub fn builder() -> ClientBuilder {
-        ClientBuilder {
-            tokens: None,
-            transport: None,
-            base_url: DEFAULT_BASE_URL.to_owned(),
-            timeout: DEFAULT_TIMEOUT,
-            token_timeout: DEFAULT_TIMEOUT,
-        }
+        ClientBuilder::new()
+    }
+
+    /// Starts building a client that sends its requests through
+    /// `transport`.
+    ///
+    /// This is where a client starts without the `reqwest` feature. With it,
+    /// this is [`builder`](Self::builder) followed by
+    /// [`ClientBuilder::transport`].
+    pub fn with_transport(transport: impl Transport + 'static) -> ClientBuilder {
+        ClientBuilder::new().transport(transport)
     }
 
     /// The purchases and orders of one app, named by its package name, for
@@ -177,6 +202,7 @@ impl Client {
     /// request carries in its path or its body, if it carries one.
     async fn send<T>(
         &self,
+        operation: Operation,
         method: Method,
         url: Url,
         body: Option<String>,
@@ -193,7 +219,7 @@ impl Client {
                 }))
             })?
             .map_err(Error::Auth)?;
-        let request = http_request(method, &url, body, &access_token)?;
+        let request = http_request(operation, method, &url, body, &access_token)?;
         // One limit for the head and the body of the response together.
         let ends = deadline(inner.timeout);
         let too_long = || {
@@ -250,8 +276,10 @@ async fn within<F: Future>(deadline: Option<tokio::time::Instant>, future: F) ->
     }
 }
 
-/// Writes the HTTP request a transport sends.
+/// Writes the HTTP request a transport sends, with `operation` among its
+/// extensions.
 fn http_request(
+    operation: Operation,
     method: Method,
     url: &Url,
     body: Option<String>,
@@ -268,7 +296,8 @@ fn http_request(
         .method(method.clone())
         .uri(uri)
         .header(AUTHORIZATION, authorization)
-        .header(http::header::USER_AGENT, USER_AGENT);
+        .header(http::header::USER_AGENT, USER_AGENT)
+        .extension(operation);
     let body = match body {
         Some(body) => {
             request = request.header(CONTENT_TYPE, "application/json");
@@ -307,6 +336,16 @@ pub struct ClientBuilder {
 }
 
 impl ClientBuilder {
+    fn new() -> Self {
+        Self {
+            tokens: None,
+            transport: None,
+            base_url: DEFAULT_BASE_URL.to_owned(),
+            timeout: DEFAULT_TIMEOUT,
+            token_timeout: DEFAULT_TIMEOUT,
+        }
+    }
+
     /// Takes access tokens from `source`.
     pub fn token_source(mut self, source: impl TokenSource + 'static) -> Self {
         self.tokens = Some(Box::new(source));
@@ -622,11 +661,13 @@ impl<'a> App<'a> {
     /// path, if it holds one.
     fn get<T: DeserializeOwned>(
         self,
+        operation: Operation,
         url: Result<Url, Error>,
         purchase_token: Option<&str>,
         decode: Decoder<T>,
     ) -> Call<'a, T> {
         let request = url.map(|url| Prepared {
+            operation,
             method: Method::GET,
             url,
             body: None,
@@ -641,9 +682,15 @@ impl<'a> App<'a> {
     /// The methods posted to answer with nothing the caller needs, so the
     /// success status is the whole answer: Google Play has done what was
     /// asked, also when the body that came with the status broke off.
-    async fn post(self, url: Url, body: Option<String>, secret: Secret<'_>) -> Result<(), Error> {
+    async fn post(
+        self,
+        operation: Operation,
+        url: Url,
+        body: Option<String>,
+        secret: Secret<'_>,
+    ) -> Result<(), Error> {
         self.client
-            .send(Method::POST, url, body, secret, |_, _| Ok(()))
+            .send(operation, Method::POST, url, body, secret, |_, _| Ok(()))
             .await
     }
 
@@ -653,10 +700,12 @@ impl<'a> App<'a> {
     /// [`post`](Self::post).
     fn post_for<T: DeserializeOwned>(
         self,
+        operation: Operation,
         request: Result<(Url, String), Error>,
         purchase_token: &str,
     ) -> Call<'a, T> {
         let request = request.map(|(url, body)| Prepared {
+            operation,
             method: Method::POST,
             url,
             body: Some(body),
@@ -682,7 +731,12 @@ impl<'a> Subscriptions<'a> {
                 self.app
                     .url(&["purchases", "subscriptionsv2", "tokens", purchase_token])
             });
-        self.app.get(url, Some(purchase_token), error::decode)
+        self.app.get(
+            methods::SUBSCRIPTIONS_V2_GET,
+            url,
+            Some(purchase_token),
+            error::decode,
+        )
     }
 
     /// Acknowledges a subscription purchase
@@ -716,6 +770,7 @@ impl<'a> Subscriptions<'a> {
         ])?;
         self.app
             .post(
+                methods::SUBSCRIPTIONS_ACKNOWLEDGE,
                 url,
                 Some(EMPTY_OBJECT.to_owned()),
                 Secret::PurchaseToken(purchase_token),
@@ -744,7 +799,12 @@ impl<'a> Subscriptions<'a> {
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
-            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .post(
+                methods::SUBSCRIPTIONS_V2_CANCEL,
+                url,
+                Some(body),
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 
@@ -768,7 +828,12 @@ impl<'a> Subscriptions<'a> {
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
-            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .post(
+                methods::SUBSCRIPTIONS_V2_REVOKE,
+                url,
+                Some(body),
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 
@@ -794,7 +859,8 @@ impl<'a> Subscriptions<'a> {
             deferral_context: context,
         };
         let request = self.action(purchase_token, "defer", &body);
-        self.app.post_for(request, purchase_token)
+        self.app
+            .post_for(methods::SUBSCRIPTIONS_V2_DEFER, request, purchase_token)
     }
 
     /// Schedules the move of a subscription item to the transition target
@@ -814,7 +880,11 @@ impl<'a> Subscriptions<'a> {
         request: &SchedulePlanTransitionRequest,
     ) -> Call<'a, SchedulePlanTransitionResponse> {
         let request = self.action(purchase_token, "schedulePlanTransition", request);
-        self.app.post_for(request, purchase_token)
+        self.app.post_for(
+            methods::SUBSCRIPTIONS_V2_SCHEDULE_PLAN_TRANSITION,
+            request,
+            purchase_token,
+        )
     }
 
     /// Cancels the plan transition of a subscription item
@@ -835,7 +905,12 @@ impl<'a> Subscriptions<'a> {
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
-            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .post(
+                methods::SUBSCRIPTIONS_V2_CANCEL_PLAN_TRANSITION,
+                url,
+                Some(body),
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 
@@ -856,8 +931,13 @@ impl<'a> Subscriptions<'a> {
         purchase_token: &str,
         offer_id: &str,
     ) -> Result<(), Error> {
-        self.target_offer(purchase_token, offer_id, "activateOfferTargeting")
-            .await
+        self.target_offer(
+            methods::SUBSCRIPTIONS_V2_ACTIVATE_OFFER_TARGETING,
+            purchase_token,
+            offer_id,
+            "activateOfferTargeting",
+        )
+        .await
     }
 
     /// Takes an offer back from the user of one subscription purchase
@@ -867,8 +947,13 @@ impl<'a> Subscriptions<'a> {
         purchase_token: &str,
         offer_id: &str,
     ) -> Result<(), Error> {
-        self.target_offer(purchase_token, offer_id, "deactivateOfferTargeting")
-            .await
+        self.target_offer(
+            methods::SUBSCRIPTIONS_V2_DEACTIVATE_OFFER_TARGETING,
+            purchase_token,
+            offer_id,
+            "deactivateOfferTargeting",
+        )
+        .await
     }
 
     /// The URL and the body of `purchases.subscriptionsv2.<action>` on a
@@ -890,6 +975,7 @@ impl<'a> Subscriptions<'a> {
 
     async fn target_offer(
         self,
+        operation: Operation,
         purchase_token: &str,
         offer_id: &str,
         action: &str,
@@ -901,7 +987,12 @@ impl<'a> Subscriptions<'a> {
             .app
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
-            .post(url, Some(body), Secret::PurchaseToken(purchase_token))
+            .post(
+                operation,
+                url,
+                Some(body),
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 }
@@ -922,7 +1013,12 @@ impl<'a> Products<'a> {
                 self.app
                     .url(&["purchases", "productsv2", "tokens", purchase_token])
             });
-        self.app.get(url, Some(purchase_token), error::decode)
+        self.app.get(
+            methods::PRODUCTS_V2_GET,
+            url,
+            Some(purchase_token),
+            error::decode,
+        )
     }
 
     /// Acknowledges a purchase of a product that is not consumed
@@ -936,6 +1032,7 @@ impl<'a> Products<'a> {
             .url(&["purchases", "products", product_id, "tokens", &action])?;
         self.app
             .post(
+                methods::PRODUCTS_ACKNOWLEDGE,
                 url,
                 Some(EMPTY_OBJECT.to_owned()),
                 Secret::PurchaseToken(purchase_token),
@@ -955,7 +1052,12 @@ impl<'a> Products<'a> {
             .url(&["purchases", "products", product_id, "tokens", &action])?;
         // The method takes no request body.
         self.app
-            .post(url, None, Secret::PurchaseToken(purchase_token))
+            .post(
+                methods::PRODUCTS_CONSUME,
+                url,
+                None,
+                Secret::PurchaseToken(purchase_token),
+            )
             .await
     }
 }
@@ -1027,7 +1129,8 @@ impl<'a> VoidedPurchases<'a> {
                 );
                 url
             });
-        self.app.get(url, None, error::decode)
+        self.app
+            .get(methods::VOIDED_PURCHASES_LIST, url, None, error::decode)
     }
 }
 
@@ -1160,7 +1263,7 @@ impl<'a> Orders<'a> {
         let url = Argument::OrderId
             .check(order_id)
             .and_then(|()| self.app.url(&["orders", order_id]));
-        self.app.get(url, None, error::decode)
+        self.app.get(methods::ORDERS_GET, url, None, error::decode)
     }
 
     /// Fetches several orders in one request (`orders.batchGet`).
@@ -1170,9 +1273,11 @@ impl<'a> Orders<'a> {
     /// another app.
     pub fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Call<'a, Vec<Order>> {
         let url = self.batch_get_url(order_ids);
-        self.app.get(url, None, |body, blotter| {
-            error::decode::<BatchGetOrdersResponse>(body, blotter).map(|response| response.orders)
-        })
+        self.app
+            .get(methods::ORDERS_BATCH_GET, url, None, |body, blotter| {
+                error::decode::<BatchGetOrdersResponse>(body, blotter)
+                    .map(|response| response.orders)
+            })
     }
 
     fn batch_get_url(self, order_ids: &[impl AsRef<str>]) -> Result<Url, Error> {
@@ -1241,7 +1346,9 @@ impl<'a> Orders<'a> {
             },
             _ => Secret::None,
         };
-        self.app.post(url, Some(body), secret).await
+        self.app
+            .post(methods::ORDERS_REVIEW_REFUND, url, Some(body), secret)
+            .await
     }
 
     async fn refund_with(self, order_id: &str, revoke: bool) -> Result<(), Error> {
@@ -1252,7 +1359,9 @@ impl<'a> Orders<'a> {
             add_query(&mut url, [("revoke", "true")]);
         }
         // The method takes no request body.
-        self.app.post(url, None, Secret::None).await
+        self.app
+            .post(methods::ORDERS_REFUND, url, None, Secret::None)
+            .await
     }
 }
 

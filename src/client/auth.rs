@@ -550,9 +550,8 @@ mod tests {
     #[tokio::test]
     async fn cancels_the_task_of_a_token_it_stops_waiting_for() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let client = Client::builder()
+        let client = Client::with_transport(Unreached)
             .token_source(Renewing(Arc::clone(&dropped)))
-            .transport(Unreached)
             .token_timeout(Duration::from_millis(50))
             .build()
             .unwrap();
@@ -577,9 +576,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ends_a_request_whose_token_source_blocks_its_task() {
-        let client = Client::builder()
+        let client = Client::with_transport(Unreached)
             .token_source(Blocking)
-            .transport(Unreached)
             .token_timeout(Duration::from_millis(100))
             .build()
             .unwrap();

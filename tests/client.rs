@@ -9,7 +9,8 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use google_play_billing::client::{
-    Client, Error, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
+    Client, Error, ReqwestTransport, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
+    reqwest,
 };
 use google_play_billing::orders::{OrderState, OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
@@ -1848,6 +1849,148 @@ async fn does_not_follow_a_redirect() {
     // Referer.
     assert_eq!(error.as_api_error().map(|api| api.status), Some(307));
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn does_not_follow_a_redirect_even_when_the_reqwest_builder_would() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .mount(&elsewhere)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/moved", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .referer(true);
+    let client = Client::with_transport(ReqwestTransport::from_builder(builder).unwrap())
+        .token_source(StaticToken::new("test-token"))
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("SECRET_PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.as_api_error().map(|api| api.status), Some(307));
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+/// What `reqwest` logs, for the test that looks for tokens in it.
+static LOGGED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+struct Logger;
+
+impl log::Log for Logger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        let mut logged = LOGGED.lock().unwrap();
+        logged.push_str(&record.args().to_string());
+        logged.push('\n');
+    }
+
+    fn flush(&self) {}
+}
+
+#[tokio::test]
+async fn logs_no_bytes_of_its_connections_whatever_the_reqwest_builder_says() {
+    static LOGGER: Logger = Logger;
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Trace);
+    let server = server_answering_any(200, "{}").await;
+    let verbose = || reqwest::Client::builder().connection_verbose(true);
+
+    // A client of `reqwest` set up like that writes the requests to the log.
+    verbose()
+        .build()
+        .unwrap()
+        .get(format!("{}/tokens/CONTROL_PURCHASE_TOKEN", server.uri()))
+        .send()
+        .await
+        .unwrap();
+    let client = Client::with_transport(ReqwestTransport::from_builder(verbose()).unwrap())
+        .token_source(StaticToken::new("VERBOSE_ACCESS_TOKEN"))
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("VERBOSE_PURCHASE_TOKEN")
+        .await
+        .unwrap();
+
+    // A copy, so that a failed assertion does not poison the lock the logger
+    // still takes while the server shuts down.
+    let logged = LOGGED.lock().unwrap().clone();
+    assert!(logged.contains("CONTROL_PURCHASE_TOKEN"), "{logged}");
+    assert!(!logged.contains("VERBOSE_PURCHASE_TOKEN"), "{logged}");
+    assert!(!logged.contains("VERBOSE_ACCESS_TOKEN"), "{logged}");
+}
+
+#[tokio::test]
+async fn sends_a_request_once_whatever_retries_the_reqwest_builder_asks_for() {
+    // Takes each request and drops the connection without an answer, as a
+    // server that refunded and then lost the connection would.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&taken);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            while !is_whole_request(&request) {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let retrying = reqwest::Client::builder().retry(
+        reqwest::retry::for_host("127.0.0.1")
+            .no_budget()
+            .max_retries_per_request(3)
+            .classify_fn(|answer| {
+                if answer.error().is_some() {
+                    answer.retryable()
+                } else {
+                    answer.success()
+                }
+            }),
+    );
+    let client = Client::with_transport(ReqwestTransport::from_builder(retrying).unwrap())
+        .token_source(StaticToken::new("test-token"))
+        .base_url(format!("http://{address}"))
+        .build()
+        .unwrap();
+
+    let error = client
+        .app(PACKAGE)
+        .orders()
+        .refund("GPA.1111")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    assert!(!error.is_connect(), "{error:?}");
+    assert_eq!(taken.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// A server that answers its one request with `response`, byte for byte, and

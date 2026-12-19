@@ -44,6 +44,25 @@
 //! # }
 //! ```
 //!
+//! An endpoint that takes pushes can be called by anyone who finds it. Turn
+//! on [authentication] for the push subscription: Pub/Sub then sends a token
+//! Google signed, a JWT, in the `Authorization` header of each push. Before
+//! you read the body, check that one of Google's keys signed the token, that
+//! Google issued it (`https://accounts.google.com` or `accounts.google.com`),
+//! that its audience is the one set on the subscription, that its email is
+//! the service account set there and is verified, and that it has not
+//! expired. This crate does not check the token itself.
+//!
+//! A notification says only that a purchase changed, so act on the purchase
+//! you fetch, not on the notification: check that the package name is one of
+//! your apps, and find the user from the purchase. Make handling the same
+//! notification twice change nothing: store the state of a subscription as
+//! you fetched it, and give a one-time product once for each purchase token.
+//! A message can come more than once, and a forged notification can name a
+//! real purchase.
+//!
+//! [authentication]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
+//!
 //! # Pull subscriptions and unwrapped push
 //!
 //! A pull subscriber, or a push subscription with payload unwrapping, receives

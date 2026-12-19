@@ -52,6 +52,10 @@ pub type TransportFuture<'a> =
 ///   `authorization` header is marked as sensitive, so its `Debug` output
 ///   does not show the token.
 ///
+/// Every request carries an [`Operation`](super::Operation) among its
+/// extensions, which names the method it calls without the URL. Name
+/// requests by it in logs and in metrics.
+///
 /// # Time limits
 ///
 /// The client gives up on a request that takes longer than its [time
@@ -59,6 +63,16 @@ pub type TransportFuture<'a> =
 /// the future it waits on. A transport needs no limit of its own. The limit
 /// ends a wait only where the future gives control back: a transport that
 /// blocks its thread is not cut short.
+///
+/// # Sending a request again
+///
+/// A transport can send a request again when it found no connection, which
+/// [`TransportError::is_connect`] says: the request was not sent, so sending
+/// it again repeats nothing. `request.clone()` keeps a copy to send. Leave
+/// other failures to the caller, which sees the status and how long Google
+/// asked to wait ([`ApiError::retry_after`](super::ApiError::retry_after)),
+/// unless the [`Operation`](super::Operation) of the request changes nothing.
+/// The time limit of the client covers every attempt together.
 ///
 /// # Examples
 ///
@@ -78,9 +92,9 @@ pub type TransportFuture<'a> =
 /// }
 /// ```
 ///
-/// A transport that logs the status of each request and how long Google
-/// took to answer, and leaves the sending to the transport of the `reqwest`
-/// feature:
+/// A transport that logs each request by its operation, with the status and
+/// how long Google took to answer, and leaves the sending to the transport of
+/// the `reqwest` feature:
 ///
 #[cfg_attr(feature = "reqwest", doc = "```no_run")]
 #[cfg_attr(not(feature = "reqwest"), doc = "```ignore")]
@@ -88,7 +102,7 @@ pub type TransportFuture<'a> =
 ///
 /// use google_play_billing::client::http::Request;
 /// use google_play_billing::client::{
-///     Client, Error, ReqwestTransport, StaticToken, Transport, TransportFuture,
+///     Client, Error, Operation, ReqwestTransport, StaticToken, Transport, TransportFuture,
 /// };
 ///
 /// struct Timed(ReqwestTransport);
@@ -96,21 +110,23 @@ pub type TransportFuture<'a> =
 /// impl Transport for Timed {
 ///     fn send(&self, request: Request<Vec<u8>>) -> TransportFuture<'_> {
 ///         // Not the URL, which can hold the purchase token.
-///         let method = request.method().clone();
+///         let name = request
+///             .extensions()
+///             .get::<Operation>()
+///             .map_or("unknown", Operation::id);
 ///         Box::pin(async move {
 ///             let started = Instant::now();
 ///             let answer = self.0.send(request).await;
 ///             let status = answer.as_ref().ok().map(|response| response.status());
-///             println!("{method} {status:?} in {:?}", started.elapsed());
+///             println!("{name} {status:?} in {:?}", started.elapsed());
 ///             answer
 ///         })
 ///     }
 /// }
 ///
 /// # fn client(access_token: &str) -> Result<Client, Error> {
-/// let client = Client::builder()
+/// let client = Client::with_transport(Timed(ReqwestTransport::new()?))
 ///     .token_source(StaticToken::new(access_token))
-///     .transport(Timed(ReqwestTransport::new()?))
 ///     .build()?;
 /// # Ok(client)
 /// # }
@@ -277,9 +293,9 @@ mod reqwest_transport {
     /// The transport a client uses unless it is given another, built on
     /// `reqwest` with `rustls`.
     ///
-    /// It follows no redirect and sends no `Referer`, and it keeps the URL
-    /// out of its errors. It sets no time limit of its own: the client's
-    /// applies.
+    /// It follows no redirect and adds no `Referer` header itself, and it
+    /// keeps the URL out of its errors. It sets no time limit of its own: the
+    /// client's applies.
     ///
     /// Make one to wrap it in a transport of your own, which can log,
     /// measure or retry the requests and leave the sending to this one. See
@@ -289,20 +305,80 @@ mod reqwest_transport {
     impl ReqwestTransport {
         /// Makes the transport, with a pool of connections of its own.
         ///
+        /// It sends a request a second time only when the server did not take
+        /// the first: the connection had closed before the request went out,
+        /// or the server turned the request away over HTTP/2
+        /// (`REFUSED_STREAM`, or a graceful `GOAWAY`).
+        ///
         /// Fails if `reqwest` cannot set up its TLS.
         pub fn new() -> Result<Self, Error> {
-            let client = reqwest::Client::builder()
-                // Also for the CONNECT request to an HTTPS proxy, which does
-                // not carry the headers of the request.
-                .user_agent(USER_AGENT)
-                // A redirect would carry the request path, and with it the
-                // purchase token, to another server in the Referer header.
-                .redirect(reqwest::redirect::Policy::none())
-                .referer(false)
-                .build()
-                .map_err(|error| Error::Configuration(error.into()))?;
-            Ok(Self(client))
+            // The user agent goes with the CONNECT request to an HTTPS proxy
+            // too, which does not carry the headers of the request.
+            build(guarded(reqwest::Client::builder().user_agent(USER_AGENT)))
         }
+
+        /// Makes the transport from a `reqwest` client builder set up the way
+        /// you need: a proxy, the pool of connections, TLS.
+        ///
+        /// Whatever the builder says, the transport
+        ///
+        /// - follows no redirect, so that the purchase token in the path of a
+        ///   request stays with Google;
+        /// - logs no bytes of its connections, which carry the tokens of the
+        ///   requests (`connection_verbose` stays off);
+        /// - sends each request once. A retry policy of the builder could
+        ///   refund an order twice, and could turn a request that was sent
+        ///   and lost into one that reads as never sent
+        ///   ([`TransportError::is_connect`]).
+        ///
+        /// The other settings of the builder stay as they are. Headers it adds
+        /// to every request go out as they are, so put no token among them.
+        /// Its user agent is the one `reqwest` sends with the `CONNECT`
+        /// request to an HTTPS proxy, while the requests themselves carry the
+        /// user agent of this crate.
+        ///
+        /// The builder is one of `reqwest` 0.13, which
+        /// [`client::reqwest`](crate::client::reqwest) re-exports.
+        ///
+        /// ```no_run
+        /// use std::time::Duration;
+        ///
+        /// use google_play_billing::client::{ReqwestTransport, reqwest};
+        ///
+        /// # fn transport() -> Result<ReqwestTransport, google_play_billing::client::Error> {
+        /// let transport = ReqwestTransport::from_builder(
+        ///     reqwest::Client::builder()
+        ///         .pool_idle_timeout(Duration::from_secs(30))
+        ///         .connect_timeout(Duration::from_secs(5)),
+        /// )?;
+        /// # Ok(transport)
+        /// # }
+        /// ```
+        ///
+        /// Fails if `reqwest` cannot build the client, for example when it
+        /// cannot set up its TLS.
+        pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
+            build(guarded(builder).retry(reqwest::retry::never()))
+        }
+    }
+
+    /// Settings that keep the tokens of a request where they belong.
+    fn guarded(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        builder
+            // A redirect would carry the request path, and with it the
+            // purchase token, to another server in the Referer header.
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            // The bytes of a connection hold the purchase token, the access
+            // token and the body of a refund review.
+            .connection_verbose(false)
+    }
+
+    fn build(builder: reqwest::ClientBuilder) -> Result<ReqwestTransport, Error> {
+        let client = builder
+            .build()
+            .map_err(|error| Error::Configuration(error.into()))?;
+        Ok(ReqwestTransport(client))
     }
 
     impl fmt::Debug for ReqwestTransport {

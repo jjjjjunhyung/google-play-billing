@@ -68,6 +68,9 @@ type Error = Box<dyn std::error::Error>;
 
 async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Error> {
     let notification = PushEnvelope::from_slice(body)?.notification()?;
+    if notification.package_name != "com.example.app" {
+        return Ok(()); // Not one of your apps.
+    }
     let app = client.app(&notification.package_name);
 
     match &notification.payload {
@@ -86,7 +89,8 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Error> {
         Notification::OneTimeProduct(change) => {
             let purchase = app.products().get(&change.purchase_token).await?;
             if purchase.is_purchased() {
-                // Store the product for the user, then acknowledge or consume it.
+                // Give the product for this purchase token unless you already
+                // have, then acknowledge or consume the purchase.
             }
         }
         Notification::Test(_) => println!("Pub/Sub is wired up"),
@@ -106,6 +110,21 @@ async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchas
     todo!()
 }
 ```
+
+The endpoint that takes the pushes can be called by anyone who finds it. Turn
+on [authentication for the push subscription] and check the token Pub/Sub
+sends with each push before you parse the body: that one of Google's keys
+signed it, that Google issued it (`https://accounts.google.com` or
+`accounts.google.com`), that its audience is the one set on the subscription,
+that its email is the service account set there and is verified, and that it
+has not expired. The crate does not check it itself.
+
+The handler acts on the purchase it fetches, not on the notification: it
+checks the package name and finds the user from the purchase. Handling the
+same notification twice changes nothing: it stores the state of a
+subscription as fetched, and gives a one-time product once for each purchase
+token. Pub/Sub can deliver a notification more than once, and a forged one
+can name a real purchase.
 
 Purchase tokens, refund tokens and the account and profile IDs identify a
 purchase or its buyer, and a purchase made with Subscribe with Google carries
@@ -251,6 +270,46 @@ purchase or the order to find out before you repeat a change. Getting the
 access token and sending the request each give up after 30 seconds unless
 `token_timeout` and `timeout` on the builder say otherwise.
 
+Retry around the call, so that each attempt gets the whole time limit and
+Google's wait is known:
+
+```rust,no_run
+use std::time::Duration;
+
+use google_play_billing::client::{Client, Error};
+use google_play_billing::purchases::SubscriptionPurchaseV2;
+
+async fn fetch(client: &Client, purchase_token: &str) -> Result<SubscriptionPurchaseV2, Error> {
+    let mut attempt = 0;
+    loop {
+        let answer = client
+            .app("com.example.app")
+            .subscriptions()
+            .get(purchase_token)
+            .await;
+        match answer {
+            Err(Error::Api(error)) if error.is_retryable() && attempt < 3 => {
+                // Google's wait if it named one. The number comes from the
+                // server, so it is capped.
+                let wait = error
+                    .retry_after
+                    .unwrap_or(Duration::from_millis(200 << attempt))
+                    .min(Duration::from_secs(30));
+                tokio::time::sleep(wait).await;
+            }
+            // Not sent at all.
+            Err(error) if error.is_connect() && attempt < 3 => {}
+            answer => return answer,
+        }
+        attempt += 1;
+    }
+}
+```
+
+Only the methods that fetch should be retried like this whatever went wrong.
+A method that changes something, such as a refund, may have been carried out
+by a request that failed, unless `is_connect` says it was not sent.
+
 ## Answers as Google sent them
 
 A method that fetches a resource also hands back the body of the answer, the
@@ -284,32 +343,44 @@ logging, metrics or retries:
 use std::time::Instant;
 
 use google_play_billing::client::http::Request;
-use google_play_billing::client::{Client, Error, ReqwestTransport, Transport, TransportFuture};
+use google_play_billing::client::{
+    Client, Error, Operation, ReqwestTransport, Transport, TransportFuture,
+};
 
 /// Measures each request to Google.
 struct Timed(ReqwestTransport);
 
 impl Transport for Timed {
     fn send(&self, request: Request<Vec<u8>>) -> TransportFuture<'_> {
-        // Not the URL: it can hold the purchase token.
-        let method = request.method().clone();
+        // Named by the method it calls. Never by its URL: the URL can hold
+        // the purchase token, and every token would make a label of its own.
+        let name = request
+            .extensions()
+            .get::<Operation>()
+            .map_or("unknown", Operation::id);
         Box::pin(async move {
             let started = Instant::now();
             let answer = self.0.send(request).await;
             let status = answer.as_ref().ok().map(|response| response.status());
-            println!("{method} {status:?} in {:?}", started.elapsed());
+            println!("{name} {status:?} in {:?}", started.elapsed());
             answer
         })
     }
 }
 
 fn client() -> Result<Client, Error> {
-    Client::builder()
+    Client::with_transport(Timed(ReqwestTransport::new()?))
         .service_account_file("service-account.json")?
-        .transport(Timed(ReqwestTransport::new()?))
         .build()
 }
 ```
+
+Every request carries an `Operation` among its extensions: the ID of the
+method it calls, its path with placeholders in place of the values, and
+whether it changes something. With the `client` feature alone, a client
+starts from `Client::with_transport`. To set up `reqwest` yourself, for a
+proxy, the pool of connections or TLS, make the default transport with
+`ReqwestTransport::from_builder`.
 
 A transport hands back the head of a response as soon as it arrives, with a
 `ResponseBody` that reads the rest, so that a body that breaks off does not
@@ -381,4 +452,5 @@ for inclusion in the work by you, as defined in the Apache-2.0 license, shall
 be dual licensed as above, without any additional terms or conditions.
 
 [Google Play Billing]: https://developer.android.com/google/play/billing
+[authentication for the push subscription]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 [`jiff`]: https://crates.io/crates/jiff
