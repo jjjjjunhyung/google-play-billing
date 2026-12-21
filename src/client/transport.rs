@@ -158,6 +158,10 @@ impl<'a> ResponseBody<'a> {
     }
 
     /// Reads the body to its end.
+    ///
+    /// # Errors
+    ///
+    /// The [`TransportError`] of a body that breaks off.
     pub async fn read(self) -> Result<Vec<u8>, TransportError> {
         match self.0 {
             State::There(bytes) => Ok(bytes),
@@ -310,7 +314,9 @@ mod reqwest_transport {
         /// or the server turned the request away over HTTP/2
         /// (`REFUSED_STREAM`, or a graceful `GOAWAY`).
         ///
-        /// Fails if `reqwest` cannot set up its TLS.
+        /// # Errors
+        ///
+        /// [`Error::Configuration`] if `reqwest` cannot set up its TLS.
         pub fn new() -> Result<Self, Error> {
             // The user agent goes with the CONNECT request to an HTTPS proxy
             // too, which does not carry the headers of the request.
@@ -355,8 +361,10 @@ mod reqwest_transport {
         /// # }
         /// ```
         ///
-        /// Fails if `reqwest` cannot build the client, for example when it
-        /// cannot set up its TLS.
+        /// # Errors
+        ///
+        /// [`Error::Configuration`] if `reqwest` cannot build the client, for
+        /// example when it cannot set up its TLS.
         pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
             build(guarded(builder).retry(reqwest::retry::never()))
         }

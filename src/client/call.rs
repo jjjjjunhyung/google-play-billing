@@ -71,9 +71,12 @@ impl<'a, T> Call<'a, T> {
     /// Sends the call, and hands back the body of a success answer together
     /// with what this crate makes of it.
     ///
-    /// A body that does not decode is no error here: the [`RawResponse`]
-    /// holds the body and the decoding error. Every other failure, such as an
-    /// error status, is an error as it is for the call itself.
+    /// # Errors
+    ///
+    /// Those of the call itself: an [`Error::InvalidArgument`] the call
+    /// refused, and an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`]
+    /// of the request. A body that does not decode is no error here: the
+    /// [`RawResponse`] holds the body and the decoding error.
     pub async fn raw(self) -> Result<RawResponse<T>, Error> {
         let decode = self.decode;
         self.send(|body, blotter| {
@@ -148,8 +151,12 @@ impl<T> RawResponse<T> {
         &self.body
     }
 
-    /// What this crate makes of the body: the value, or an
-    /// [`Error::Decode`] that says where reading stopped.
+    /// What this crate makes of the body.
+    ///
+    /// # Errors
+    ///
+    /// An [`Error::Decode`] that says where reading stopped, for a body that
+    /// does not decode.
     pub fn decoded(&self) -> Result<&T, &Error> {
         self.decoded.as_ref()
     }

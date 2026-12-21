@@ -236,6 +236,15 @@ impl PushVerifier {
     /// Fetches Google's public keys first when it has none that are up to
     /// date.
     ///
+    /// # Errors
+    ///
+    /// A [`PushAuthError`] that [`is_rejection`](PushAuthError::is_rejection)
+    /// for a push to turn away: no token, a malformed one, an unknown key, a
+    /// signature that does not check out, another issuer, audience or service
+    /// account, an email that is not verified, or a token outside its time.
+    /// [`PushAuthError::Keys`] when Google's public keys could not be fetched,
+    /// so the token could not be checked.
+    ///
     /// # Panics
     ///
     /// Fetching the keys panics on a Tokio runtime without the time driver,
@@ -371,8 +380,11 @@ impl PushVerifierBuilder {
 
     /// Builds the verifier.
     ///
-    /// Fails if the audience or the service account is missing or empty, or
-    /// if the transport of the `reqwest` feature cannot be made.
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] if the audience or the service account is
+    /// missing or empty. [`Error::Configuration`] if no transport was given
+    /// and the one of the `reqwest` feature cannot be made.
     pub fn build(self) -> Result<PushVerifier, Error> {
         let audience = self
             .audience

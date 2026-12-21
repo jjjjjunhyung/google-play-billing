@@ -1,6 +1,6 @@
 [package]
 name = "google-play-billing"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 rust-version = "1.85"
 description = "Server-side library for Google Play Billing: verify Android in-app purchases and subscriptions, and parse real-time developer notifications (RTDN)"
@@ -8,8 +8,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/jjjjjunhyung/google-play-billing"
 documentation = "https://docs.rs/google-play-billing"
 readme = "README.md"
-keywords = ["google-play", "android", "iap", "in-app-purchase", "subscription"]
-categories = ["api-bindings", "web-programming"]
+keywords = ["google-play", "iap", "in-app-purchase", "receipt-validation", "subscription"]
+categories = ["api-bindings", "finance", "web-programming"]
 exclude = [".github/", "tools/"]
 
 [features]
@@ -72,6 +72,11 @@ required-features = ["push-auth", "reqwest", "gcp-auth"]
 [lints.rust]
 missing_docs = "warn"
 unsafe_code = "forbid"
+
+[lints.clippy]
+# Every public function that returns a `Result` says in an `# Errors` section
+# what makes it fail.
+missing_errors_doc = "warn"
 
 [package.metadata.docs.rs]
 all-features = true

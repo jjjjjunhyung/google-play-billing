@@ -41,6 +41,45 @@ notifications that tell when a purchase changes.
 The other parts of the Google Play Developer API, such as publishing an app
 or managing its products, are out of scope.
 
+The crate runs on the server. In the app, purchases go through Google's
+[Play Billing Library], and the app sends each purchase token to your backend,
+which checks the purchase with this crate. It covers Google Play only: an app
+that also sells through the App Store needs a library for Apple's
+[App Store Server API] too.
+
+## Why not call the API yourself
+
+The Google Play Developer API is plain REST, and a first client for it with
+`reqwest` and `serde` is quick to write. What takes longer is what a payment
+backend needs around those calls, which this crate takes care of:
+
+- **Pushes are checked.** The endpoint that takes the notifications is open
+  to anyone who finds it. With the `push-auth` feature, `PushVerifier` takes a
+  push only with a token Google signed for the audience and the service
+  account of your push subscription.
+- **Tokens stay out of errors.** The access token, the purchase token and the
+  tokens a request carries in its body are kept out of error messages, also
+  where a server's answer repeats them as they were sent or percent-encoded.
+  The default transport follows no redirect, which would carry the purchase
+  token in the path to another server, and logs no bytes of its connections.
+- **Inputs are checked before anything is sent.** A package name, a purchase
+  token or an ID that goes into the path of a request is refused when it is
+  empty, `.` or `..`, or holds an ASCII control character, so that it cannot
+  change the path.
+- **A change is made once.** The client does not retry. Its default transport
+  sends a request a second time only when the server did not take the first,
+  and its errors tell when a request was not sent at all, so a refund is made
+  a second time only if you send it again.
+- **Every field is typed.** The purchase and order types follow Google's
+  description of the API field by field, and tests hold them to every field
+  and every constant of the revision they follow.
+- **What Google adds does not break your endpoint.** A notification kind, a
+  state or another value the crate does not know yet parses to `Unknown`, and
+  the body of an answer can be kept as Google sent it.
+- **Access is spelled out.** Whether a purchase gives access and to which of
+  its products, whether it still needs to be acknowledged, which user it
+  belongs to and which earlier purchase it replaced.
+
 ## Installation
 
 ```toml
@@ -610,6 +649,11 @@ how to move to it.
 
 Rust 1.85.
 
+## Security
+
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes, not
+in a public issue.
+
 ## License
 
 Licensed under either of
@@ -628,5 +672,7 @@ be dual licensed as above, without any additional terms or conditions.
 Google Play is a trademark of Google LLC.
 
 [Google Play Billing]: https://developer.android.com/google/play/billing
+[Play Billing Library]: https://developer.android.com/google/play/billing/integrate
+[App Store Server API]: https://developer.apple.com/documentation/appstoreserverapi
 [authentication for the push subscription]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 [`jiff`]: https://crates.io/crates/jiff

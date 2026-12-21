@@ -415,8 +415,12 @@ impl ClientBuilder {
 
     /// Takes access tokens for the service account whose JSON key is given.
     ///
-    /// The error for an unusable key says what is wrong with it without
-    /// quoting from the key.
+    /// # Errors
+    ///
+    /// [`Error::Configuration`] for a key that cannot be used, or when
+    /// `gcp_auth` cannot set up the HTTPS client it fetches tokens with, as
+    /// when it finds no root certificates on the system. It says what is wrong
+    /// without quoting from the key.
     #[cfg(feature = "gcp-auth")]
     pub fn service_account_json(self, key: &str) -> Result<Self, Error> {
         let source = auth::GcpAuthSource::from_key(key).map_err(Error::Configuration)?;
@@ -426,8 +430,12 @@ impl ClientBuilder {
     /// Takes access tokens for the service account whose JSON key file is at
     /// `path`.
     ///
-    /// The error for an unusable key says what is wrong with it without
-    /// quoting from the key.
+    /// # Errors
+    ///
+    /// [`Error::Configuration`] for a file that cannot be read or a key that
+    /// cannot be used, or when `gcp_auth` cannot set up the HTTPS client it
+    /// fetches tokens with, as when it finds no root certificates on the
+    /// system. It says what is wrong without quoting from the key.
     #[cfg(feature = "gcp-auth")]
     pub fn service_account_file(self, path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let source =
@@ -446,6 +454,13 @@ impl ClientBuilder {
     ///
     /// For credentials this does not cover, get the access token yourself and
     /// pass a [`TokenSource`] to [`token_source`](Self::token_source).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Configuration`] when `gcp_auth` finds no credentials it can
+    /// use, also when `GOOGLE_APPLICATION_CREDENTIALS` names another kind of
+    /// file, and when it cannot set up the HTTPS client it fetches tokens
+    /// with.
     #[cfg(feature = "gcp-auth")]
     pub async fn application_default_credentials(self) -> Result<Self, Error> {
         let source = auth::GcpAuthSource::from_environment()
@@ -507,10 +522,17 @@ impl ClientBuilder {
 
     /// Builds the client.
     ///
-    /// Fails if no token source was set or the base URL is unusable.
+    /// # Errors
+    ///
+    /// [`Error::Configuration`] if no token source was set or the base URL is
+    /// unusable.
+    #[cfg_attr(
+        feature = "reqwest",
+        doc = "So it is if no transport was set and the one of the `reqwest` feature cannot be made."
+    )]
     #[cfg_attr(
         not(feature = "reqwest"),
-        doc = "Without the `reqwest` feature it also fails if no transport was set."
+        doc = "So it is if no transport was set: without the `reqwest` feature there is none to fall back on."
     )]
     pub fn build(self) -> Result<Client, Error> {
         let tokens = self
@@ -825,6 +847,16 @@ impl<'a> Subscriptions<'a> {
     /// subscription with add-ons", yet the ID is a required part of the path
     /// and the reference shows no request without it. So this method always
     /// sends the ID it is given.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name,
+    /// subscription ID or purchase token that is empty, `.` or `..`, or holds
+    /// an ASCII control character. [`Error::InvalidArgument`] also, after the
+    /// access token is fetched and before the request goes to Google Play, for
+    /// a request URL that cannot be sent, as one too long for HTTP. Otherwise
+    /// an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn acknowledge(
         self,
         subscription_id: &str,
@@ -857,6 +889,16 @@ impl<'a> Subscriptions<'a> {
     /// takes nothing back: the user keeps the subscription until it expires.
     /// `context` says who asked for it, which decides whether the user can
     /// restore the subscription: see [`CancellationType`](crate::purchases::CancellationType).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn cancel(
         self,
         purchase_token: &str,
@@ -886,6 +928,16 @@ impl<'a> Subscriptions<'a> {
     /// What is revoked ends at once, and the user is refunded the way
     /// `context` says: in full, for the time that was left, or for one item
     /// of a subscription with add-ons. See [`RevocationContext`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn revoke(
         self,
         purchase_token: &str,
@@ -965,6 +1017,16 @@ impl<'a> Subscriptions<'a> {
     /// Only a [tentative](SchedulePlanTransitionRequest::tentative)
     /// transition can be cancelled, and only until Google Play has made the
     /// renewal order of the billing period the item was to move in.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn cancel_plan_transition(
         self,
         purchase_token: &str,
@@ -998,6 +1060,16 @@ impl<'a> Subscriptions<'a> {
     /// after the subscription expired. The
     /// [`developer_targeted_offers`](crate::purchases::SubscriptionPurchaseLineItem::developer_targeted_offers)
     /// of the purchase list what is targeted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn activate_offer_targeting(
         self,
         purchase_token: &str,
@@ -1014,6 +1086,16 @@ impl<'a> Subscriptions<'a> {
 
     /// Takes an offer back from the user of one subscription purchase
     /// (`purchases.subscriptionsv2.deactivateOfferTargeting`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn deactivate_offer_targeting(
         self,
         purchase_token: &str,
@@ -1095,6 +1177,16 @@ impl<'a> Products<'a> {
 
     /// Acknowledges a purchase of a product that is not consumed
     /// (`purchases.products.acknowledge`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name,
+    /// product ID or purchase token that is empty, `.` or `..`, or holds an
+    /// ASCII control character. [`Error::InvalidArgument`] also, after the
+    /// access token is fetched and before the request goes to Google Play, for
+    /// a request URL that cannot be sent, as one too long for HTTP. Otherwise
+    /// an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn acknowledge(self, product_id: &str, purchase_token: &str) -> Result<(), Error> {
         Argument::ProductId.check(product_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
@@ -1115,6 +1207,16 @@ impl<'a> Products<'a> {
     /// Consumes a purchase of a consumable product, so that the user can buy
     /// it again (`purchases.products.consume`). This also acknowledges the
     /// purchase.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name,
+    /// product ID or purchase token that is empty, `.` or `..`, or holds an
+    /// ASCII control character. [`Error::InvalidArgument`] also, after the
+    /// access token is fetched and before the request goes to Google Play, for
+    /// a request URL that cannot be sent, as one too long for HTTP. Otherwise
+    /// an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn consume(self, product_id: &str, purchase_token: &str) -> Result<(), Error> {
         Argument::ProductId.check(product_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
@@ -1372,6 +1474,16 @@ impl<'a> Orders<'a> {
     /// The user keeps what was bought. To take that back as well, use
     /// [`refund_and_revoke`](Self::refund_and_revoke). Google Play does not
     /// refund an order that is more than three years old.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or order ID that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn refund(self, order_id: &str) -> Result<(), Error> {
         self.refund_with(order_id, false).await
     }
@@ -1382,6 +1494,16 @@ impl<'a> Orders<'a> {
     /// The user loses the subscription or the product at once, and a
     /// subscription takes no further payments. A product the app has
     /// already consumed is for the app to take back.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or order ID that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn refund_and_revoke(self, order_id: &str) -> Result<(), Error> {
         self.refund_with(order_id, true).await
     }
@@ -1399,6 +1521,16 @@ impl<'a> Orders<'a> {
     /// request. An answer that is not in Google's error format, as a proxy
     /// may send, is reported by its status alone. Other values of the
     /// request are not kept out, and Google Play may repeat one it refuses.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or order ID that is empty, `.` or `..`, or holds an ASCII control
+    /// character. [`Error::InvalidArgument`] also, after the access token is
+    /// fetched and before the request goes to Google Play, for a request URL
+    /// that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn review_refund(
         self,
         order_id: &str,
@@ -1455,12 +1587,8 @@ impl<'a> ExternalTransactions<'a> {
     /// Report each transaction within 24 hours of its completion, under an
     /// ID of its own: 1 to 63 letters, digits, `_` and `-`. Keeping the ID
     /// unique within the app and free of personal information, which can get
-    /// the requests blocked, is up to you. The client refuses before anything
-    /// is sent only an ID of the wrong length or with other characters, a
-    /// transaction that is neither one-time nor recurring or that is both,
-    /// and one of the external offers program with a transaction program
-    /// code. The members of the transaction Google Play sets are left out of
-    /// the report.
+    /// the requests blocked, is up to you. The members of the transaction
+    /// Google Play sets are left out of the report.
     ///
     /// Google Play has the report once it answers with a success status, and
     /// the client reports it as done even if the rest of that answer does not
@@ -1472,6 +1600,25 @@ impl<'a> ExternalTransactions<'a> {
     /// transaction and compare it with yours. [`get`](Self::get) also hands
     /// back what Google Play recorded, such as the state of the transaction
     /// and whether it was a test purchase.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] only when the request has not gone to Google
+    /// Play. Before anything is sent, for:
+    ///
+    /// - an external transaction ID that is not 1 to 63 letters, digits, `_`
+    ///   and `-`;
+    /// - a transaction that is neither one-time nor recurring, or is both;
+    /// - a transaction of the external offers program with a transaction
+    ///   program code;
+    /// - a package name that is empty, `.` or `..`, or holds an ASCII control
+    ///   character.
+    ///
+    /// After the access token is fetched and before the request goes to Google
+    /// Play, for a request URL that cannot be sent, as one too long for HTTP.
+    ///
+    /// Otherwise an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`],
+    /// as for any request: see [Failures](crate::client#failures).
     pub async fn create(
         self,
         external_transaction_id: &str,
@@ -1554,6 +1701,16 @@ impl<'a> ExternalTransactions<'a> {
     /// without an answer may have been recorded all the same: fetch the
     /// transaction to see what is left of it before you report the refund
     /// again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] before anything is sent, for a package name
+    /// or external transaction ID that is empty, `.` or `..`, or holds an ASCII
+    /// control character. [`Error::InvalidArgument`] also, after the access
+    /// token is fetched and before the request goes to Google Play, for a
+    /// request URL that cannot be sent, as one too long for HTTP. Otherwise an
+    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
+    /// request: see [Failures](crate::client#failures).
     pub async fn refund(
         self,
         external_transaction_id: &str,
