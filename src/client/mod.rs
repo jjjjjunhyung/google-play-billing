@@ -93,6 +93,42 @@ mod call;
 mod error;
 mod members;
 mod operation;
+#[cfg(feature = "tracing")]
+pub(crate) mod trace;
+#[cfg(not(feature = "tracing"))]
+pub(crate) mod trace {
+    //! Without the `tracing` feature, requests run as they are and the
+    //! status of an answer is noted nowhere.
+
+    use std::future::Future;
+
+    use super::{Error, Operation};
+
+    pub(crate) struct Request;
+
+    impl Request {
+        pub(crate) const fn new(_operation: Operation) -> Self {
+            Self
+        }
+
+        pub(crate) fn note(&self, _status: u16) {}
+    }
+
+    pub(crate) async fn client_request<T>(
+        _request: &Request,
+        run: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        run.await
+    }
+
+    #[cfg(feature = "push-auth")]
+    pub(crate) async fn fetch<T>(
+        _request: &Request,
+        run: impl Future<Output = Result<T, crate::BoxError>>,
+    ) -> Result<T, crate::BoxError> {
+        run.await
+    }
+}
 mod transport;
 
 use std::fmt;
@@ -212,6 +248,24 @@ impl Client {
         secret: Secret<'_>,
         read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let traced = trace::Request::new(operation);
+        let exchange = self.exchange(operation, method, url, body, secret, read, &traced);
+        trace::client_request(&traced, exchange).await
+    }
+
+    /// What [`send`](Self::send) does, from getting the access token to
+    /// reading the answer, noting its status for `traced`.
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange<T>(
+        &self,
+        operation: Operation,
+        method: Method,
+        url: Url,
+        body: Option<String>,
+        secret: Secret<'_>,
+        read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
+        traced: &trace::Request,
+    ) -> Result<T, Error> {
         let inner = &self.inner;
         let access_token = within(deadline(inner.token_timeout), inner.tokens.access_token())
             .await
@@ -236,6 +290,7 @@ impl Client {
             .unwrap_or_else(|| Err(too_long()))
             .map_err(Error::Transport)?;
         let (head, body) = head.into_parts();
+        traced.note(head.status.as_u16());
         let body = within(ends, body.read())
             .await
             .unwrap_or_else(|| Err(too_long()));

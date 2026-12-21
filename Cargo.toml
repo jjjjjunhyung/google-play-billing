@@ -1,6 +1,6 @@
 [package]
 name = "google-play-billing"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2024"
 rust-version = "1.85"
 description = "Server-side library for Google Play Billing: verify Android in-app purchases and subscriptions, and parse real-time developer notifications (RTDN)"
@@ -26,6 +26,9 @@ gcp-auth = ["client", "dep:gcp_auth", "gcp_auth/aws-lc-rs", "tokio/rt"]
 # Checks the token Pub/Sub sends with each push, against the public keys
 # Google signs it with, which it fetches through the transport of the client.
 push-auth = ["client", "dep:aws-lc-rs", "tokio/sync"]
+# Spans and events for the requests of the client and of the push verifier,
+# through the `tracing` crate.
+tracing = ["client", "dep:tracing"]
 
 # The lower bounds are checked by the minimal-versions job in CI.
 [dependencies]
@@ -48,6 +51,8 @@ thiserror = "2.0.3"
 # The timer, for the time limits of the client, and with `gcp-auth` the
 # tasks that get tokens which may block.
 tokio = { version = "1.47", default-features = false, features = ["time"], optional = true }
+# The spans and events of the `tracing` feature.
+tracing = { version = "0.1.40", default-features = false, features = ["std"], optional = true }
 url = { version = "2.5", optional = true }
 
 [dev-dependencies]
@@ -56,6 +61,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 # To watch what reqwest logs about its connections.
 log = { version = "0.4.21", features = ["std"] }
 tokio = { version = "1.47", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }
+# To read the spans and events of the `tracing` feature.
+tracing-subscriber = { version = "0.3.18", default-features = false, features = ["fmt", "registry", "std"] }
 wiremock = "0.6"
 
 [[example]]

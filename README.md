@@ -20,9 +20,9 @@ notifications that tell when a purchase changes.
   Google Play sends when a purchase changes, from a push or a pull
   subscription, and checks the token Pub/Sub sends with a push.
 - **Purchase resources.** Typed subscription and one-time product purchases,
-  with the checks a backend needs: does the purchase give access, does it
-  still need to be acknowledged, which user does it belong to, which earlier
-  purchase did it replace.
+  with the checks a backend needs: does the purchase give access, and to
+  which of its products, does it still need to be acknowledged, which user
+  does it belong to, which earlier purchase did it replace.
 - **Orders and voided purchases.** Typed orders, which say what was paid for
   a purchase and what was refunded, and the list of the purchases that were
   voided.
@@ -407,7 +407,10 @@ fn client() -> Result<Client, google_play_billing::client::Error> {
 ```
 
 `application_default_credentials` picks up the environment instead, and
-`token_source` takes any other source of access tokens.
+`token_source` takes any other source of access tokens. An error that
+`ApiError::is_permission_denied` tells means the Play Console does not let
+the account do what it asked: give it access to the app, and the
+permissions the method needs.
 
 ## Failures and retries
 
@@ -556,6 +559,11 @@ server.
   with each push. It fetches Google's public keys through a transport, the
   one of the `reqwest` feature unless it is given another, and checks
   signatures with `aws-lc-rs`. Turns `client` on.
+- `tracing`: a span for each request of the client and of `PushVerifier`,
+  through the `tracing` crate at the level `DEBUG`: the operation it calls
+  and the status of the answer, ended by an event that says how it went and
+  how long it took. None of them holds the URL, a body or a token. Turns
+  `client` on.
 
 The client runs on a Tokio runtime that has the time driver, and the I/O
 driver for the `reqwest` transport and the `gcp-auth` tokens, as the one

@@ -12,7 +12,8 @@
 //!   feature, also the check of the token Pub/Sub sends with a push.
 //! - [`purchases`]: the subscription and one-time product purchase resources
 //!   of the Google Play Developer API, with the checks a backend needs: does
-//!   the purchase give access, does it still need to be acknowledged. Also
+//!   the purchase give access, and to which of its products, does it still
+//!   need to be acknowledged. Also
 //!   the list of voided purchases, and what Google Play is told to change a
 //!   subscription.
 //! - [`orders`]: the order resource, which says what was paid for a purchase
@@ -74,6 +75,10 @@
 //! - `push-auth`: `rtdn::PushVerifier`, which checks the token Pub/Sub sends
 //!   with each push against Google's public keys. It fetches the keys through
 //!   a transport, and checks signatures with `aws-lc-rs`. Turns `client` on.
+//! - `tracing`: a span at the level `DEBUG` for each request of the client
+//!   and of `rtdn::PushVerifier`, with the operation and the status of the
+//!   answer, and an event when it ends. Neither holds the URL, a body or a
+//!   token. Turns `client` on.
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
 //! That half also builds for `wasm32-unknown-unknown`. With `client` alone

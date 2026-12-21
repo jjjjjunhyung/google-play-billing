@@ -604,6 +604,112 @@ fn names_the_replaced_purchase_only_once_the_replacement_took_effect() {
 }
 
 #[test]
+fn items_grant_access_while_the_user_owns_them_and_they_have_not_expired() {
+    let purchase = subscription(json!({
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "lineItems": [
+            {
+                "productId": "base",
+                "expiryTime": "2026-07-01T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.1",
+            },
+            {
+                "productId": "addon",
+                "expiryTime": "2026-07-01T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.2",
+            },
+            // An add-on the user removed, past the end of its billing period.
+            {
+                "productId": "removed",
+                "expiryTime": "2026-05-15T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.3",
+            },
+            // The product that is to replace the base item later.
+            { "productId": "next", "expiryTime": "2026-08-01T00:00:00Z" },
+            {
+                "productId": "no-order",
+                "expiryTime": "2026-08-01T00:00:00Z",
+                "latestSuccessfulOrderId": "",
+            },
+            { "productId": "undated", "latestSuccessfulOrderId": "GPA.4" },
+        ],
+    }));
+
+    let products: Vec<_> = purchase
+        .items_granting_access_at(time("2026-06-01T00:00:00Z"))
+        .filter_map(|item| item.product_id.as_deref())
+        .collect();
+    assert_eq!(products, ["base", "addon"]);
+    // An item gives no access from its expiry time on.
+    assert_eq!(
+        purchase
+            .items_granting_access_at(time("2026-07-01T00:00:00Z"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn items_grant_access_only_while_the_subscription_does() {
+    let now = time("2026-06-01T00:00:00Z");
+    let cases = [
+        ("SUBSCRIPTION_STATE_ACTIVE", true),
+        ("SUBSCRIPTION_STATE_IN_GRACE_PERIOD", true),
+        ("SUBSCRIPTION_STATE_CANCELED", true),
+        ("SUBSCRIPTION_STATE_PENDING", false),
+        ("SUBSCRIPTION_STATE_PAUSED", false),
+        ("SUBSCRIPTION_STATE_ON_HOLD", false),
+        ("SUBSCRIPTION_STATE_EXPIRED", false),
+        ("SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED", false),
+        ("SUBSCRIPTION_STATE_UNSPECIFIED", false),
+        ("SUBSCRIPTION_STATE_NOT_KNOWN_YET", false),
+    ];
+
+    for (state, expected) in cases {
+        let purchase = subscription(json!({
+            "subscriptionState": state,
+            "lineItems": [{
+                "productId": "base",
+                "expiryTime": "2026-07-01T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.1",
+            }],
+        }));
+        let granted = purchase.items_granting_access_at(now).count();
+        assert_eq!(granted, usize::from(expected), "{state}");
+        assert_eq!(purchase.grants_access_at(now), expected, "{state}");
+    }
+}
+
+#[test]
+fn items_of_a_cancelled_subscription_keep_access_until_each_expires() {
+    let purchase = subscription(json!({
+        "subscriptionState": "SUBSCRIPTION_STATE_CANCELED",
+        "lineItems": [
+            {
+                "productId": "base",
+                "expiryTime": "2026-07-01T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.1",
+            },
+            {
+                "productId": "addon",
+                "expiryTime": "2026-06-15T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.2",
+            },
+        ],
+    }));
+    let granted = |now: &str| -> Vec<String> {
+        purchase
+            .items_granting_access_at(time(now))
+            .filter_map(|item| item.product_id.clone())
+            .collect()
+    };
+
+    assert_eq!(granted("2026-06-01T00:00:00Z"), ["base", "addon"]);
+    assert_eq!(granted("2026-06-20T00:00:00Z"), ["base"]);
+    assert!(granted("2026-07-02T00:00:00Z").is_empty());
+}
+
+#[test]
 fn cancelled_subscription_loses_access_at_its_expiry_time() {
     let purchase = subscription_in("SUBSCRIPTION_STATE_CANCELED", "2026-06-01T00:00:00Z");
 

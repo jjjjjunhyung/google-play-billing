@@ -90,10 +90,8 @@ impl SubscriptionPurchaseV2 {
     /// The answer is for the purchase as a whole. A purchase with add-ons has
     /// several line items, and an active purchase can list an item that has
     /// expired or that the user does not own yet, such as the target of a
-    /// deferred replacement. To decide access product by product, look at
-    /// the [`expiry_time`](SubscriptionPurchaseLineItem::expiry_time) and the
-    /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
-    /// of each line item as well.
+    /// deferred replacement. To decide access product by product, see
+    /// [`items_granting_access_at`](Self::items_granting_access_at).
     pub fn grants_access_at(&self, now: Timestamp) -> bool {
         self.grants_access_when(|| now)
     }
@@ -121,6 +119,44 @@ impl SubscriptionPurchaseV2 {
             SubscriptionState::Canceled => self.expiry_time().is_some_and(|expiry| expiry > now()),
             _ => false,
         }
+    }
+
+    /// The line items that entitle the user at `now`, product by product,
+    /// as for a subscription with add-ons: the items the user owns and that
+    /// have not expired, while the purchase is active, in its grace period or
+    /// cancelled. In every other state, including pending payment, account
+    /// hold and pause, no item does.
+    ///
+    /// An item is the user's once it has a
+    /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
+    /// that is not empty: a purchase lists the product that is to replace an
+    /// item before the user owns it. An item has expired once its
+    /// [`expiry_time`](SubscriptionPurchaseLineItem::expiry_time) is past, as
+    /// an add-on the user removed does at the end of its billing period, and
+    /// an item without an expiry time gives no access. During the grace
+    /// period Google Play moves the expiry time of the items on.
+    ///
+    /// The time is the caller's to give, for example
+    /// [`Timestamp::now`](crate::Timestamp::now) on a server. The purchase is
+    /// a snapshot, so fetch it again rather than keeping it around.
+    pub fn items_granting_access_at(
+        &self,
+        now: Timestamp,
+    ) -> impl Iterator<Item = &SubscriptionPurchaseLineItem> {
+        let gives_access = matches!(
+            self.subscription_state,
+            SubscriptionState::Active
+                | SubscriptionState::InGracePeriod
+                | SubscriptionState::Canceled
+        );
+        self.line_items.iter().filter(move |item| {
+            gives_access
+                && item
+                    .latest_successful_order_id
+                    .as_deref()
+                    .is_some_and(|order_id| !order_id.is_empty())
+                && item.expiry_time.is_some_and(|expiry| expiry > now)
+        })
     }
 
     /// The identifiers that tie the purchase to an account in the app: those
