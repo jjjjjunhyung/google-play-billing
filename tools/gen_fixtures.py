@@ -38,6 +38,8 @@ ROOTS = {
     "ActivateOfferTargetingRequest": "activate_offer_targeting_request.full.json",
     "DeactivateOfferTargetingRequest": "deactivate_offer_targeting_request.full.json",
     "OrdersReviewRefundRequest": "orders_review_refund_request.full.json",
+    "ExternalTransaction": "external_transaction.full.json",
+    "RefundExternalTransactionRequest": "refund_external_transaction_request.full.json",
 }
 OUT_DIR = pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
@@ -78,6 +80,10 @@ def sample(schemas, node, name):
             return "42.670s"
         if value_format is not None:
             raise SystemExit(f"unhandled string format {value_format!r} on {name}")
+        if name.endswith("Micros"):
+            # An amount in micros, which the document types as a plain
+            # string and the crate reads as a 64-bit integer.
+            return "42"
         return f"{name}-value"
     raise SystemExit(f"unhandled type {kind!r} on {name}")
 

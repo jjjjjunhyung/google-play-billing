@@ -12,6 +12,36 @@
     "USER_REQUESTED_STOP_RENEWALS",
     "DEVELOPER_REQUESTED_STOP_PAYMENTS"
   ],
+  "ExternalContentLinkDetails.externalAppCategory": [
+    "EXTERNAL_CONTENT_APP_CATEGORY_UNSPECIFIED",
+    "APP",
+    "GAME"
+  ],
+  "ExternalContentLinkDetails.linkType": [
+    "EXTERNAL_CONTENT_LINK_TYPE_UNSPECIFIED",
+    "LINK_TO_DIGITAL_CONTENT_OFFER",
+    "LINK_TO_APP_DOWNLOAD"
+  ],
+  "ExternalOfferDetails.installedAppCategory": [
+    "EXTERNAL_OFFER_APP_CATEGORY_UNSPECIFIED",
+    "APP",
+    "GAME"
+  ],
+  "ExternalOfferDetails.linkType": [
+    "EXTERNAL_OFFER_LINK_TYPE_UNSPECIFIED",
+    "LINK_TO_DIGITAL_CONTENT_OFFER",
+    "LINK_TO_APP_DOWNLOAD"
+  ],
+  "ExternalSubscription.subscriptionType": [
+    "SUBSCRIPTION_TYPE_UNSPECIFIED",
+    "RECURRING",
+    "PREPAID"
+  ],
+  "ExternalTransaction.transactionState": [
+    "TRANSACTION_STATE_UNSPECIFIED",
+    "TRANSACTION_REPORTED",
+    "TRANSACTION_CANCELED"
+  ],
   "ItemReplacement.replacementMode": [
     "REPLACEMENT_MODE_UNSPECIFIED",
     "WITH_TIME_PRORATION",
@@ -82,6 +112,11 @@
     "PURCHASED",
     "CANCELLED",
     "PENDING"
+  ],
+  "RecurringExternalTransaction.migratedTransactionProgram": [
+    "EXTERNAL_TRANSACTION_PROGRAM_UNSPECIFIED",
+    "USER_CHOICE_BILLING",
+    "ALTERNATIVE_BILLING_ONLY"
   ],
   "RefundEvent.refundReason": [
     "REFUND_REASON_UNSPECIFIED",

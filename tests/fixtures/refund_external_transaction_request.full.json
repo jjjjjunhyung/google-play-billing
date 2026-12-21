@@ -1,0 +1,11 @@
+{
+  "fullRefund": {},
+  "partialRefund": {
+    "refundId": "refundId-value",
+    "refundPreTaxAmount": {
+      "currency": "currency-value",
+      "priceMicros": "42"
+    }
+  },
+  "refundTime": "2026-01-02T03:04:05.670Z"
+}

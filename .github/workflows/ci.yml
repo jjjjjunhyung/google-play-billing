@@ -135,6 +135,11 @@ jobs:
           release-type: minor
           feature-group: only-explicit-features
           features: gcp-auth
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          release-type: minor
+          feature-group: only-explicit-features
+          features: push-auth
 
   minimal-versions:
     name: minimum dependency versions

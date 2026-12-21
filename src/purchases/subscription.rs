@@ -123,6 +123,71 @@ impl SubscriptionPurchaseV2 {
         }
     }
 
+    /// The identifiers that tie the purchase to an account in the app: those
+    /// the app attached to it, or for a resubscription made in the Play Store
+    /// after the subscription expired, those of the expired subscription.
+    /// Identifiers that are all absent or empty count as none.
+    ///
+    /// Google suggests either to find the user a purchase belongs to. The
+    /// expired subscription's are there only until the purchase is
+    /// acknowledged, so record the purchase for its user before you
+    /// acknowledge it.
+    pub fn account_identifiers(&self) -> Option<&ExternalAccountIdentifiers> {
+        let attached = self
+            .external_account_identifiers
+            .as_ref()
+            .filter(|identifiers| identifiers.has_any());
+        attached.or_else(|| {
+            self.out_of_app_purchase_context
+                .as_ref()?
+                .expired_external_account_identifiers
+                .as_ref()
+                .filter(|identifiers| identifiers.has_any())
+        })
+    }
+
+    /// The token of a purchase of the same user that came before this one,
+    /// to find the user in your records: the purchase this one follows, as
+    /// [`linked_purchase_token`](Self::linked_purchase_token) names it, or
+    /// for a resubscription made in the Play Store after the subscription
+    /// expired, the expired purchase.
+    ///
+    /// It is for finding the user only. Whether the earlier purchase lost its
+    /// access to this one is what
+    /// [`replaced_purchase_token`](Self::replaced_purchase_token) says.
+    pub fn earlier_purchase_token(&self) -> Option<&str> {
+        self.linked_purchase_token.as_deref().or_else(|| {
+            self.out_of_app_purchase_context
+                .as_ref()?
+                .expired_purchase_token
+                .as_deref()
+        })
+    }
+
+    /// The token of the purchase this one has replaced: by an upgrade, a
+    /// downgrade, a re-signup before the old subscription expired, a switch
+    /// between prepaid and auto-renewing, or a top-up of a prepaid plan.
+    ///
+    /// Google asks that the old token give no more access, so stop granting
+    /// access by it and move its user to this purchase.
+    ///
+    /// It is `None` while this purchase waits for its payment, and for a
+    /// pending purchase that was cancelled: then the linked purchase token
+    /// leads to the subscription the purchase was meant to replace, and that
+    /// subscription goes on. It is `None` too in a state this version of the
+    /// crate does not know.
+    pub fn replaced_purchase_token(&self) -> Option<&str> {
+        match self.subscription_state {
+            SubscriptionState::Active
+            | SubscriptionState::InGracePeriod
+            | SubscriptionState::OnHold
+            | SubscriptionState::Paused
+            | SubscriptionState::Canceled
+            | SubscriptionState::Expired => self.linked_purchase_token.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether the purchase should be acknowledged.
     ///
     /// True while the purchase is unacknowledged and paid for, that is active,
@@ -753,6 +818,19 @@ pub struct ExternalAccountIdentifiers {
     /// The obfuscated ID of the user's profile in the app, if the app set one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub obfuscated_external_profile_id: Option<String>,
+}
+
+impl ExternalAccountIdentifiers {
+    /// Whether one of the identifiers is there and not empty.
+    fn has_any(&self) -> bool {
+        [
+            &self.external_account_id,
+            &self.obfuscated_external_account_id,
+            &self.obfuscated_external_profile_id,
+        ]
+        .into_iter()
+        .any(|identifier| identifier.as_deref().is_some_and(|text| !text.is_empty()))
+    }
 }
 
 /// The user's profile for a purchase made with Subscribe with Google.

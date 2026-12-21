@@ -4,9 +4,10 @@
 //! The client fetches the state of a purchase and acknowledges or consumes
 //! it. It also changes subscriptions: it cancels, revokes or defers them,
 //! schedules their plan transitions and targets offers at them. It lists the
-//! purchases that were voided, fetches and refunds orders, and answers
-//! refund reviews. It needs an OAuth 2.0 access token for an account that
-//! has access to the app in the Play Console, usually a service account.
+//! purchases that were voided, fetches and refunds orders, answers refund
+//! reviews, and reports external transactions. It needs an OAuth 2.0 access
+//! token for an account that has access to the app in the Play Console,
+//! usually a service account.
 //!
 #![cfg_attr(all(feature = "reqwest", feature = "gcp-auth"), doc = "```no_run")]
 #![cfg_attr(not(all(feature = "reqwest", feature = "gcp-auth")), doc = "```ignore")]
@@ -126,6 +127,7 @@ pub(crate) use error::TimedOut;
 use error::{Blotter, Secret};
 pub(crate) use operation::methods;
 
+use crate::external_transactions::{ExternalTransaction, RefundExternalTransactionRequest};
 use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
     CancelPlanTransitionRequest, CancellationContext, DeferSubscriptionPurchaseResponse,
@@ -531,6 +533,7 @@ enum Argument {
     ProductId,
     PurchaseToken,
     OrderId,
+    ExternalTransactionId,
 }
 
 impl Argument {
@@ -547,6 +550,7 @@ impl Argument {
                 Self::ProductId => "the product ID is empty",
                 Self::PurchaseToken => "the purchase token is empty",
                 Self::OrderId => "the order ID is empty",
+                Self::ExternalTransactionId => "the external transaction ID is empty",
             }
         } else if matches!(value, "." | "..") || value.chars().any(|c| c.is_ascii_control()) {
             match self {
@@ -559,6 +563,9 @@ impl Argument {
                     "the purchase token is `.` or `..` or holds a control character"
                 }
                 Self::OrderId => "the order ID is `.` or `..` or holds a control character",
+                Self::ExternalTransactionId => {
+                    "the external transaction ID is `.` or `..` or holds a control character"
+                }
             }
         } else {
             return Ok(());
@@ -644,6 +651,12 @@ impl<'a> App<'a> {
     /// The orders of the app.
     pub fn orders(self) -> Orders<'a> {
         Orders { app: self }
+    }
+
+    /// The external transactions of the app: what it sold through a
+    /// billing system other than Google Play's, and reports to Google Play.
+    pub fn external_transactions(self) -> ExternalTransactions<'a> {
+        ExternalTransactions { app: self }
     }
 
     /// Builds the URL of an endpoint of the app. Each segment is
@@ -1366,6 +1379,140 @@ impl<'a> Orders<'a> {
         self.app
             .post(methods::ORDERS_REFUND, url, None, Secret::None)
             .await
+    }
+}
+
+/// The external transactions of an app: what it sold through a billing
+/// system other than Google Play's, and reports to Google Play. Made by
+/// [`App::external_transactions`].
+///
+/// See the [`external_transactions`](crate::external_transactions) module
+/// for what to report and when.
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalTransactions<'a> {
+    app: App<'a>,
+}
+
+impl<'a> ExternalTransactions<'a> {
+    /// Reports a transaction under `external_transaction_id`
+    /// (`externaltransactions.createexternaltransaction`).
+    ///
+    /// Report each transaction within 24 hours of its completion, under an
+    /// ID of its own: 1 to 63 letters, digits, `_` and `-`. Keeping the ID
+    /// unique within the app and free of personal information, which can get
+    /// the requests blocked, is up to you. The client refuses before anything
+    /// is sent only an ID of the wrong length or with other characters, a
+    /// transaction that is both one-time and recurring, and one of the
+    /// external offers program with a transaction program code. The members
+    /// of the transaction Google Play sets are left out of the report.
+    ///
+    /// Google Play has the report once it answers with a success status, and
+    /// the client reports it as done even if the rest of that answer does not
+    /// arrive. A report that fails without an answer may have been recorded
+    /// all the same: fetch the transaction by its ID to find out before you
+    /// report it again.
+    pub async fn create(
+        self,
+        external_transaction_id: &str,
+        transaction: &ExternalTransaction,
+    ) -> Result<(), Error> {
+        check_new_external_transaction_id(external_transaction_id)?;
+        if transaction.one_time_transaction.is_some() && transaction.recurring_transaction.is_some()
+        {
+            return Err(Error::InvalidArgument(
+                "an external transaction is one-time or recurring, not both",
+            ));
+        }
+        if transaction.external_offer_details.is_some()
+            && transaction.transaction_program_code.is_some()
+        {
+            return Err(Error::InvalidArgument(
+                "a transaction of the external offers program takes no transaction program code",
+            ));
+        }
+        let mut url = self.app.url(&["externalTransactions"])?;
+        add_query(
+            &mut url,
+            [("externalTransactionId", external_transaction_id)],
+        );
+        let body = json_body(&transaction.as_report())?;
+        // The body carries the token, which an error may quote.
+        let token = transaction.external_transaction_token();
+        let once = token.map(json_spelling).transpose()?;
+        let twice = once.as_deref().map(json_spelling).transpose()?;
+        let secret = match (token, &once, &twice) {
+            (Some(token), Some(once), Some(twice)) => Secret::ExternalTransactionToken {
+                token,
+                in_json: [once, twice],
+            },
+            _ => Secret::None,
+        };
+        self.app
+            .post(
+                methods::EXTERNAL_TRANSACTIONS_CREATE,
+                url,
+                Some(body),
+                secret,
+            )
+            .await
+    }
+
+    /// Fetches a transaction by the ID it was reported with
+    /// (`externaltransactions.getexternaltransaction`).
+    pub fn get(self, external_transaction_id: &str) -> Call<'a, ExternalTransaction> {
+        let url = Argument::ExternalTransactionId
+            .check(external_transaction_id)
+            .and_then(|()| {
+                self.app
+                    .url(&["externalTransactions", external_transaction_id])
+            });
+        self.app
+            .get(methods::EXTERNAL_TRANSACTIONS_GET, url, None, error::decode)
+    }
+
+    /// Reports a refund of the transaction reported as
+    /// `external_transaction_id` (`externaltransactions.refundexternaltransaction`).
+    ///
+    /// A refund of a subscription names the payment it refunds, by the ID
+    /// that payment was reported with. Google Play has the refund once it
+    /// answers with a success status, and the client reports it as done even
+    /// if the rest of that answer does not arrive. A refund that fails
+    /// without an answer may have been recorded all the same: fetch the
+    /// transaction to see what is left of it before you report the refund
+    /// again.
+    pub async fn refund(
+        self,
+        external_transaction_id: &str,
+        request: &RefundExternalTransactionRequest,
+    ) -> Result<(), Error> {
+        Argument::ExternalTransactionId.check(external_transaction_id)?;
+        let action = format!("{external_transaction_id}:refund");
+        let url = self.app.url(&["externalTransactions", &action])?;
+        let body = json_body(request)?;
+        self.app
+            .post(
+                methods::EXTERNAL_TRANSACTIONS_REFUND,
+                url,
+                Some(body),
+                Secret::None,
+            )
+            .await
+    }
+}
+
+/// Refuses an ID Google Play does not take for a new external transaction:
+/// it takes 1 to 63 letters, digits, `_` and `-`.
+fn check_new_external_transaction_id(id: &str) -> Result<(), Error> {
+    let fits = (1..=63).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    if fits {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(
+            "an external transaction ID is 1 to 63 letters, digits, `_` and `-`",
+        ))
     }
 }
 

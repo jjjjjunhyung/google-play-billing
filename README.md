@@ -24,18 +24,22 @@ notifications that tell when a purchase changes.
   subscription, and checks the token Pub/Sub sends with a push.
 - **Purchase resources.** Typed subscription and one-time product purchases,
   with the checks a backend needs: does the purchase give access, does it
-  still need to be acknowledged.
+  still need to be acknowledged, which user does it belong to, which earlier
+  purchase did it replace.
 - **Orders and voided purchases.** Typed orders, which say what was paid for
   a purchase and what was refunded, and the list of the purchases that were
   voided.
+- **External transactions.** Reports what an app with alternative billing or
+  external offers sold outside Google Play's billing, within the 24 hours
+  Google Play requires, and the refunds of it.
 - **Client.** Fetches a purchase from the Google Play Developer API by its
   purchase token, and acknowledges or consumes it. Cancels, revokes or defers
   a subscription, schedules its plan transition and targets offers at it.
-  Lists the voided purchases, fetches or refunds an order, and answers a
-  refund review. Signs in with a service account key or with Application
-  Default Credentials. Sends its requests through `reqwest`, or through an
-  HTTP client or middleware of your own, and hands back the body of an
-  answer as Google sent it when asked.
+  Lists the voided purchases, fetches or refunds an order, answers a refund
+  review, and reports external transactions. Signs in with a service account
+  key or with Application Default Credentials. Sends its requests through
+  `reqwest`, or through an HTTP client or middleware of your own, and hands
+  back the body of an answer as Google sent it when asked.
 
 The other parts of the Google Play Developer API, such as publishing an app
 or managing its products, are out of scope.
@@ -109,11 +113,13 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Error> {
 /// Stores the purchase token and `purchase.grants_access()` for the user the
 /// purchase belongs to.
 async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchaseV2) -> Result<(), Error> {
-    // Find the user through `purchase.external_account_identifiers` or your
-    // own record of `purchase.linked_purchase_token`. A resubscription made
-    // in the Play Store may have neither. Its
-    // `purchase.out_of_app_purchase_context` then names the user's expired
-    // purchase, and Google Play drops that once the purchase is acknowledged.
+    // Find the user through `purchase.account_identifiers()`, or through your
+    // own record of `purchase.earlier_purchase_token()`. For a resubscription
+    // made in the Play Store both come from the expired purchase, which Google
+    // Play drops once the new purchase is acknowledged.
+    //
+    // Stop granting access by `purchase.replaced_purchase_token()`, if there
+    // is one: this purchase took its place.
     todo!()
 }
 ```
@@ -167,12 +173,13 @@ subscription as fetched, and gives a one-time product once for each purchase
 token. Pub/Sub can deliver a notification more than once, and a forged one
 can name a real purchase.
 
-Purchase tokens, refund tokens and the account and profile IDs identify a
-purchase or its buyer, and a purchase made with Subscribe with Google carries
-the buyer's name and email address. Keep them, and the `Debug` output of the
-notifications, purchases and orders that contain them, out of your logs. The
-errors of the client leave out the request URL and the purchase token or
-refund token of the request for the same reason.
+Purchase tokens, refund tokens, external transaction tokens and the account
+and profile IDs identify a purchase or its buyer, and a purchase made with
+Subscribe with Google carries the buyer's name and email address. Keep them,
+and the `Debug` output of the notifications, purchases, orders and external
+transactions that contain them, out of your logs. The errors of the client
+leave out the request URL and the token the request carries for the same
+reason.
 
 ## Refunds and cancellations
 
@@ -277,6 +284,60 @@ async fn answer_a_refund_review(
         .await
 }
 ```
+
+## External transactions
+
+An app with alternative billing or external offers reports each transaction
+it makes outside Google Play's billing within 24 hours of its completion: the
+first payment of a purchase with the external transaction token the app got
+from Google Play Billing, and each later payment of a subscription with the
+ID of the first. It reports refunds as well, for which Google's guide sets no
+time limit. The ID of each transaction is yours to choose: 1 to 63 letters,
+digits, `_` and `-`, unique within the app and without personal information.
+The service account needs the Play Console permission *Manage orders and
+subscriptions*.
+
+```rust,no_run
+use google_play_billing::Timestamp;
+use google_play_billing::client::{Client, Error};
+use google_play_billing::external_transactions::{
+    ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress, Price,
+    RecurringExternalTransaction, RefundExternalTransactionRequest,
+};
+
+async fn report(client: &Client, token: &str, paid: Timestamp) -> Result<(), Error> {
+    let transactions = client.app("com.example.app").external_transactions();
+    let payment = |recurring| {
+        ExternalTransaction::recurring(
+            recurring,
+            paid,
+            Price::new(12_634_000_000, "KRW"), // before tax
+            Price::new(1_263_000_000, "KRW"),  // tax
+            ExternalTransactionAddress::new("KR"),
+        )
+    };
+
+    // The first payment of a subscription, under an ID of your own.
+    let first = RecurringExternalTransaction::first(token, ExternalSubscriptionType::Recurring);
+    transactions.create("order-1001", &payment(first)).await?;
+
+    // A renewal names the first payment.
+    let renewal = RecurringExternalTransaction::later("order-1001", ExternalSubscriptionType::Recurring);
+    transactions.create("order-1002", &payment(renewal)).await?;
+
+    // A refund names the payment it refunds.
+    let refund = RefundExternalTransactionRequest::full(Timestamp::now());
+    transactions.refund("order-1002", &refund).await?;
+    Ok(())
+}
+```
+
+Google Play has a report once it answers with a success status. A report
+that fails without an answer may have been recorded all the same: fetch it by
+its ID with `get` before you report it again. The app gets the external
+transaction token before the user pays, so report a transaction only once
+your payment system says it is complete. Keep the token out of your logs. The
+errors of the client leave it out.
 
 ## Credentials
 

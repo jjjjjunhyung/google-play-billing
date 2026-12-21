@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `external_transactions`: the external transaction resource, and the
+  report, the price, the address, the one-time and recurring kinds, the
+  details of the external offers and external content links programs, and
+  full and partial refunds, with constructors for what Google Play requires.
+- `client`: `App::external_transactions`, with `create`, `get` and `refund`
+  (`externaltransactions.createexternaltransaction`,
+  `getexternaltransaction`, `refundexternaltransaction`), for apps with
+  alternative billing or external offers, which report each transaction
+  within 24 hours. `create` and `refund` report done on a success status, as
+  the other methods that change something do. `create` refuses an ID Google
+  Play does not take (1 to 63 letters, digits, `_` and `-`), a transaction
+  that is both one-time and recurring, and one of the external offers
+  program with a transaction program code, and leaves out of the report the
+  members Google Play sets. The errors of a report leave out its external
+  transaction token, as those of a refund review leave out the refund token.
+- `purchases`: `SubscriptionPurchaseV2::account_identifiers` and
+  `earlier_purchase_token`, which find the user of a purchase also when it is
+  a resubscription made in the Play Store, and `replaced_purchase_token`,
+  the purchase this one took the place of, which is `None` while it waits for
+  its payment and when that payment was cancelled.
+
 ## [0.2.2] - 2026-12-20
 
 ### Added

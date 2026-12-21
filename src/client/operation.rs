@@ -154,6 +154,18 @@ pub(crate) mod methods {
         "androidpublisher.orders.reviewrefund",
         "androidpublisher/v3/applications/{packageName}/orders/{orderId}:reviewrefund",
     );
+    pub(crate) const EXTERNAL_TRANSACTIONS_CREATE: Operation = changing(
+        "androidpublisher.externaltransactions.createexternaltransaction",
+        "androidpublisher/v3/applications/{packageName}/externalTransactions",
+    );
+    pub(crate) const EXTERNAL_TRANSACTIONS_GET: Operation = fetching(
+        "androidpublisher.externaltransactions.getexternaltransaction",
+        "androidpublisher/v3/applications/{packageName}/externalTransactions/{externalTransactionId}",
+    );
+    pub(crate) const EXTERNAL_TRANSACTIONS_REFUND: Operation = changing(
+        "androidpublisher.externaltransactions.refundexternaltransaction",
+        "androidpublisher/v3/applications/{packageName}/externalTransactions/{externalTransactionId}:refund",
+    );
 
     /// Not a method of the API: the public keys Google signs the tokens of
     /// pushes with, which a push verifier fetches.

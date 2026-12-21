@@ -11,6 +11,11 @@ use google_play_billing::client::{
     Client, Error, Operation, ResponseBody, StaticToken, TokenFuture, TokenSource, Transport,
     TransportError, TransportFuture, VoidedPurchasesQuery,
 };
+use google_play_billing::external_transactions::{
+    ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress,
+    ExternalTransactionState, ExternalTransactionTestPurchase, Price, RecurringExternalTransaction,
+    RefundExternalTransactionRequest,
+};
 use google_play_billing::orders::{OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
     CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
@@ -233,6 +238,11 @@ async fn names_each_request_by_the_method_it_calls() {
     let _ = app.orders().refund("GPA.1111").await;
     let review = OrdersReviewRefundRequest::new("REFUND_TOKEN", RefundPreference::Neutral);
     let _ = app.orders().review_refund("GPA.1111", &review).await;
+    let external = app.external_transactions();
+    let _ = external.create("ext-1", &one_time_report()).await;
+    let _ = external.get("ext-1").raw().await;
+    let refund = RefundExternalTransactionRequest::full("2026-03-01T00:00:00Z".parse().unwrap());
+    let _ = external.refund("ext-1", &refund).await;
 
     let requests = fake.requests();
     let named: Vec<(&str, bool)> = requests
@@ -252,7 +262,8 @@ async fn names_each_request_by_the_method_it_calls() {
                 .replace("{purchaseToken}", TOKEN)
                 .replace("{subscriptionId}", "monthly001")
                 .replace("{productId}", "sword_001")
-                .replace("{orderId}", "GPA.1111");
+                .replace("{orderId}", "GPA.1111")
+                .replace("{externalTransactionId}", "ext-1");
             assert_eq!(request.uri().path(), format!("/{filled}"));
             assert_eq!(
                 operation.changes_state(),
@@ -298,8 +309,171 @@ async fn names_each_request_by_the_method_it_calls() {
             ("androidpublisher.orders.batchget", false),
             ("androidpublisher.orders.refund", true),
             ("androidpublisher.orders.reviewrefund", true),
+            (
+                "androidpublisher.externaltransactions.createexternaltransaction",
+                true
+            ),
+            (
+                "androidpublisher.externaltransactions.getexternaltransaction",
+                false
+            ),
+            (
+                "androidpublisher.externaltransactions.refundexternaltransaction",
+                true
+            ),
         ]
     );
+}
+
+/// The report of a one-time transaction made with the token `EXT_TOKEN`.
+fn one_time_report() -> ExternalTransaction {
+    ExternalTransaction::one_time(
+        "EXT_TOKEN",
+        "2026-02-22T12:45:00Z".parse().unwrap(),
+        Price::new(1_990_000, "USD"),
+        Price::new(199_000, "USD"),
+        ExternalTransactionAddress::new("US"),
+    )
+}
+
+#[tokio::test]
+async fn reports_an_external_transaction_under_the_id_given() {
+    let fake = Fake::with_status(200, "{}");
+    let client = client_with(&fake);
+    // What Google Play sets, as on a transaction that was fetched, stays out
+    // of the report.
+    let mut report = one_time_report();
+    report.package_name = Some(PACKAGE.to_owned());
+    report.external_transaction_id = Some("ext-0".to_owned());
+    report.create_time = Some("2026-02-22T13:00:00Z".parse().unwrap());
+    report.current_pre_tax_amount = Some(Price::new(0, "USD"));
+    report.current_tax_amount = Some(Price::new(0, "USD"));
+    report.transaction_state = ExternalTransactionState::Reported;
+    report.test_purchase = Some(ExternalTransactionTestPurchase::default());
+
+    client
+        .app(PACKAGE)
+        .external_transactions()
+        .create("ext-1", &report)
+        .await
+        .unwrap();
+
+    let requests = fake.requests();
+    let request = &requests[0];
+    assert_eq!(request.method(), http::Method::POST);
+    assert_eq!(
+        request.uri().path(),
+        format!("/androidpublisher/v3/applications/{PACKAGE}/externalTransactions")
+    );
+    assert_eq!(request.uri().query(), Some("externalTransactionId=ext-1"));
+    assert_eq!(request.headers()["content-type"], "application/json");
+    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "transactionTime": "2026-02-22T12:45:00Z",
+            "originalPreTaxAmount": { "priceMicros": "1990000", "currency": "USD" },
+            "originalTaxAmount": { "priceMicros": "199000", "currency": "USD" },
+            "oneTimeTransaction": { "externalTransactionToken": "EXT_TOKEN" },
+            "userTaxAddress": { "regionCode": "US" },
+        })
+    );
+}
+
+#[tokio::test]
+async fn takes_a_report_or_a_refund_for_done_on_a_success_status_whose_body_broke_off() {
+    let fake = Fake::answering(|| Ok(head(200, broken_off())));
+    let client = client_with(&fake);
+    let external = client.app(PACKAGE).external_transactions();
+    let refund = RefundExternalTransactionRequest::full("2026-03-01T00:00:00Z".parse().unwrap());
+
+    external.create("ext-1", &one_time_report()).await.unwrap();
+    external.refund("ext-1", &refund).await.unwrap();
+}
+
+#[tokio::test]
+async fn fetches_and_refunds_an_external_transaction_by_its_id() {
+    let fake = Fake::with_status(200, "{}");
+    let client = client_with(&fake);
+    let external = client.app(PACKAGE).external_transactions();
+
+    external.get("ABC.1234..0").await.unwrap();
+    let refund = RefundExternalTransactionRequest::partial(
+        "2026-03-01T00:00:00Z".parse().unwrap(),
+        "refund-1",
+        Price::new(500_000, "USD"),
+    );
+    external.refund("ABC.1234..0", &refund).await.unwrap();
+
+    let requests = fake.requests();
+    let prefix = format!("/androidpublisher/v3/applications/{PACKAGE}/externalTransactions");
+    assert_eq!(requests[0].method(), http::Method::GET);
+    assert_eq!(requests[0].uri().path(), format!("{prefix}/ABC.1234..0"));
+    assert!(requests[0].body().is_empty());
+    assert_eq!(requests[1].method(), http::Method::POST);
+    assert_eq!(
+        requests[1].uri().path(),
+        format!("{prefix}/ABC.1234..0:refund")
+    );
+    let body: serde_json::Value = serde_json::from_slice(requests[1].body()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "refundTime": "2026-03-01T00:00:00Z",
+            "partialRefund": {
+                "refundId": "refund-1",
+                "refundPreTaxAmount": { "priceMicros": "500000", "currency": "USD" },
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn refuses_an_external_transaction_it_cannot_send_without_sending_it() {
+    let fake = Fake::with_status(200, "{}");
+    let client = client_with(&fake);
+    let external = client.app(PACKAGE).external_transactions();
+    let mut both = one_time_report();
+    both.recurring_transaction = Some(RecurringExternalTransaction::later(
+        "ext-0",
+        ExternalSubscriptionType::Recurring,
+    ));
+
+    let refund = RefundExternalTransactionRequest::full("2026-03-01T00:00:00Z".parse().unwrap());
+
+    let offered = one_time_report()
+        .with_external_offer_details(Default::default())
+        .with_transaction_program_code(7);
+
+    let errors = [
+        external.create("ext-1", &both).await.unwrap_err(),
+        external.create("ext-1", &offered).await.unwrap_err(),
+        // IDs Google Play does not take for a new transaction.
+        external.create("", &one_time_report()).await.unwrap_err(),
+        external
+            .create("ext/1", &one_time_report())
+            .await
+            .unwrap_err(),
+        external
+            .create("ext.1", &one_time_report())
+            .await
+            .unwrap_err(),
+        external
+            .create("someone@example.com", &one_time_report())
+            .await
+            .unwrap_err(),
+        external
+            .create(&"a".repeat(64), &one_time_report())
+            .await
+            .unwrap_err(),
+        external.get("ext\n1").await.unwrap_err(),
+        external.refund("", &refund).await.unwrap_err(),
+    ];
+
+    for error in errors {
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+    }
+    assert!(fake.requests().is_empty());
 }
 
 #[tokio::test]

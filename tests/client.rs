@@ -12,6 +12,10 @@ use google_play_billing::client::{
     Client, Error, ReqwestTransport, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
     reqwest,
 };
+use google_play_billing::external_transactions::{
+    ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress, Price,
+    RecurringExternalTransaction,
+};
 use google_play_billing::orders::{OrderState, OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
     CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
@@ -1672,6 +1676,75 @@ async fn refund_review_error(server: &MockServer) -> Error {
         )
         .await
         .unwrap_err()
+}
+
+/// The errors of the reports of a one-time transaction and of the first
+/// payment of a subscription, whose external transaction token holds a quote
+/// and a backslash, which JSON escapes.
+async fn external_transaction_report_errors(server: &MockServer) -> [Error; 2] {
+    const TOKEN: &str = r#"3XT"ERN\T0K3N"#;
+    let paid = "2026-02-22T12:45:00Z".parse().unwrap();
+    let report = |one_time: bool| {
+        let (pre_tax, tax, address) = (
+            Price::new(1_990_000, "USD"),
+            Price::new(199_000, "USD"),
+            ExternalTransactionAddress::new("US"),
+        );
+        if one_time {
+            ExternalTransaction::one_time(TOKEN, paid, pre_tax, tax, address)
+        } else {
+            let first =
+                RecurringExternalTransaction::first(TOKEN, ExternalSubscriptionType::Recurring);
+            ExternalTransaction::recurring(first, paid, pre_tax, tax, address)
+        }
+    };
+    let client = client_for(server.uri());
+    let external = client.app(PACKAGE).external_transactions();
+    [
+        external.create("ext-1", &report(true)).await.unwrap_err(),
+        external.create("ext-2", &report(false)).await.unwrap_err(),
+    ]
+}
+
+#[tokio::test]
+async fn error_of_an_external_transaction_report_does_not_reveal_its_token() {
+    // The message repeats the body as it is, and as a JSON string.
+    let answers: [fn(&str) -> String; 2] = [
+        |body| {
+            json!({ "error": { "code": 400, "message": format!("cannot take {body}") } })
+                .to_string()
+        },
+        |body| {
+            let quoted = serde_json::to_string(body).unwrap();
+            json!({ "error": { "code": 400, "message": format!("cannot take {quoted}") } })
+                .to_string()
+        },
+    ];
+
+    for answer in answers {
+        let server = server_quoting_the_request(answer).await;
+
+        for error in external_transaction_report_errors(&server).await {
+            let api = error.as_api_error().expect("an API error");
+            assert!(
+                api.message.contains("[external transaction token]"),
+                "{}",
+                api.message
+            );
+            assert!(!all_text(&error).contains("ERN"), "{}", all_text(&error));
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_of_an_external_transaction_report_does_not_quote_an_answer_in_another_format() {
+    let server = server_quoting_the_request(|body| format!("cannot take {body}")).await;
+
+    for error in external_transaction_report_errors(&server).await {
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!((api.status, api.message.as_str()), (400, ""));
+        assert!(!all_text(&error).contains("ERN"));
+    }
 }
 
 #[tokio::test]
