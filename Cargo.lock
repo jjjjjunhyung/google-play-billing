@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "google-play-billing"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "aws-lc-rs",
  "axum",

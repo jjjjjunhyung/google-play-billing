@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-21
+
+### Changed
+
+- The crates.io keywords take `android` back, in place of `subscription`.
+
 ## [0.2.8] - 2026-12-21
 
 ### Added
@@ -260,7 +266,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...HEAD
+[0.2.9]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.5...v0.2.6
