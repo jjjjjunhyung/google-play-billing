@@ -3,7 +3,9 @@
 
 use std::process::ExitCode;
 
+use google_play_billing::rtdn::PushVerifier;
 use live_check::config::{Config, Mode};
+use live_check::push::PushSettings;
 
 const USAGE: &str = "\
 live-check inspect
@@ -17,6 +19,17 @@ live-check act <cancel|revoke|defer|refund|refund-and-revoke>
     Changes one purchase and checks what became of it: the purchase whose
     fingerprint GPB_ACT_PURCHASE gives. If the run does not come across that
     purchase, it changes nothing.
+live-check push-token
+    Checks a token Google signed for a service account, as Pub/Sub sends
+    with each push of an authenticated push subscription, with the push
+    verifier of the crate and Google's public keys. The token has to pass
+    for the audience and the service account given, and be turned away for
+    another audience, for another service account and with a changed
+    signature. Make one, valid for an hour, with
+      gcloud auth print-identity-token --include-email \
+        --impersonate-service-account=<email> --audiences=<audience>
+    This mode needs only the GPB_PUSH_ settings. It prints neither the
+    token nor the email of the service account.
 
 Every answer is fetched twice, as Google sends it and through the crate. A
 member or a constant that the API revision of the crate does not have, a
@@ -50,6 +63,10 @@ Settings, as environment variables:
                             purchases that need it
   GPB_CONSUME               inspect and watch: product IDs of the one-time
                             products to consume
+  GPB_PUSH_TOKEN_FILE       push-token: a file that holds the token
+  GPB_PUSH_AUDIENCE         push-token: the audience the token was made for
+  GPB_PUSH_SERVICE_ACCOUNT  push-token: the email of the service account the
+                            token was made for
 ";
 
 #[tokio::main]
@@ -58,6 +75,9 @@ async fn main() -> ExitCode {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if args == ["push-token"] {
+        return push_token().await;
     }
     let settings = Mode::from_args(&args).and_then(|mode| {
         Ok((
@@ -73,6 +93,35 @@ async fn main() -> ExitCode {
         }
     };
     match live_check::check::run(config, mode).await {
+        Ok(report) if report.findings().is_empty() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::from(1),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs `push-token`, which needs none of the settings of the other modes.
+async fn push_token() -> ExitCode {
+    let settings = match PushSettings::from_env(
+        |name| std::env::var(name).ok(),
+        |path: &str| std::fs::read_to_string(path),
+    ) {
+        Ok(settings) => settings,
+        Err(message) => {
+            eprintln!("{message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let checked = live_check::push::run(&settings, |audience: &str, account: &str| {
+        PushVerifier::builder()
+            .audience(audience)
+            .service_account(account)
+            .build()
+    })
+    .await;
+    match checked {
         Ok(report) if report.findings().is_empty() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::from(1),
         Err(message) => {

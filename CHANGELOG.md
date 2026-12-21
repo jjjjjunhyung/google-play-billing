@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The crate description, the README and the crate overview are reworded.
+  The README status adds that `PushVerifier` has checked a real token signed
+  by Google.
+
 ## [0.2.3] - 2026-12-21
 
 ### Added
