@@ -4,12 +4,9 @@
 [![docs.rs](https://docs.rs/google-play-billing/badge.svg)](https://docs.rs/google-play-billing)
 [![CI](https://github.com/jjjjjunhyung/google-play-billing/actions/workflows/ci.yml/badge.svg)](https://github.com/jjjjjunhyung/google-play-billing/actions/workflows/ci.yml)
 
-Unofficial server-side library for [Google Play Billing] in Rust. A backend
-uses it to verify the in-app purchases and subscriptions of an Android app,
-and to follow them through real-time developer notifications (RTDN).
-
-This project is not affiliated with or endorsed by Google. Google Play is a
-trademark of Google LLC.
+Server-side library for [Google Play Billing] in Rust. A backend uses it to
+verify the in-app purchases and subscriptions of an Android app, and to follow
+them through real-time developer notifications (RTDN).
 
 ## What it does
 
@@ -534,6 +531,13 @@ The types are checked against Google's description of the API, and the client
 against a mock of it. The error handling of the client has also run against
 the real API.
 
+`PushVerifier` has checked a real token with Google's public keys: an ID token
+Google signed for a service account, with its email, the kind of token Pub/Sub
+sends with a push. It took the token for the audience and the service account
+it was made for, and turned it away for another audience, for another service
+account and with a changed signature. `live-check push-token` in
+`tools/live-check` runs this check.
+
 ## Stability
 
 Code that builds against 0.2.0 builds against every later 0.2 release: they
@@ -558,6 +562,8 @@ at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall
 be dual licensed as above, without any additional terms or conditions.
+
+Google Play is a trademark of Google LLC.
 
 [Google Play Billing]: https://developer.android.com/google/play/billing
 [authentication for the push subscription]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions

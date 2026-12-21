@@ -12,7 +12,7 @@ description = "Checks the google-play-billing crate against the real Google Play
 [dependencies]
 base64 = "0.23"
 gcp_auth = "0.13"
-google-play-billing = { path = "../.." }
+google-play-billing = { path = "../..", features = ["push-auth"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
 serde = "1"
 serde_json = "1"

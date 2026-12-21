@@ -8,5 +8,6 @@
 pub mod check;
 pub mod config;
 pub mod google;
+pub mod push;
 pub mod report;
 pub mod shape;

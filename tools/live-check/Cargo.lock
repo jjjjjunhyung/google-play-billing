@@ -412,6 +412,7 @@ dependencies = [
 name = "google-play-billing"
 version = "0.2.3"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "gcp_auth",
  "http",
