@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The documentation of `ApiError::status_name`, `ApiError::is_already_exists`
+  and `ApiError::is_permission_denied` says that the Google Play Developer
+  API gives some errors of its own without a name for the status, such as
+  `404` with the reason `applicationNotFound` for an unknown package, and
+  that the two checks do not count those.
+
 ## [0.2.7] - 2026-12-21
 
 ### Added

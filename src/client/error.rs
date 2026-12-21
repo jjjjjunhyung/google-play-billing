@@ -223,6 +223,12 @@ pub struct ApiError {
     /// transaction with its token.
     pub message: String,
     /// Google's name for the status, such as `NOT_FOUND`, if the body had one.
+    ///
+    /// The Google Play Developer API does not name the status of every
+    /// error. A token without its scope came as `403` named
+    /// `PERMISSION_DENIED`, and one Google does not take as `401` named
+    /// `UNAUTHENTICATED`, but an unknown package as `404` with the reason
+    /// `applicationNotFound` and no name.
     pub status_name: Option<String>,
     /// The entries of the error list in the body, which name what went wrong.
     pub reasons: Vec<ErrorReason>,
@@ -274,6 +280,9 @@ impl ApiError {
     /// keeps once it has blotted out of the answer what the request carried.
     /// A name that spells a token of the request, or an answer too long to
     /// search that far, can leave no name to match, and then this is false.
+    /// So is an error the Google Play Developer API gives without a name
+    /// (see [`status_name`](Self::status_name)): look at
+    /// [`status`](Self::status) and [`reason`](Self::reason) as well.
     pub fn is_already_exists(&self) -> bool {
         self.status_name.as_deref() == Some("ALREADY_EXISTS")
     }
@@ -286,7 +295,9 @@ impl ApiError {
     /// A quota that ran out is `RESOURCE_EXHAUSTED` and credentials that
     /// Google cannot tie to a caller are `UNAUTHENTICATED`, which this does
     /// not count. The name is the one the client keeps, as for
-    /// [`is_already_exists`](Self::is_already_exists).
+    /// [`is_already_exists`](Self::is_already_exists), and an error the
+    /// Google Play Developer API gives without a name is not counted either:
+    /// look at [`status`](Self::status) and [`reason`](Self::reason) as well.
     pub fn is_permission_denied(&self) -> bool {
         self.status_name.as_deref() == Some("PERMISSION_DENIED")
     }
