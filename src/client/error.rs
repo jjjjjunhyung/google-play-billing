@@ -269,8 +269,26 @@ impl ApiError {
     ///
     /// Google answers other conflicts with `409 Conflict` as well, such as
     /// `ABORTED`, so the status code alone does not count.
+    ///
+    /// Like the other fields of the error, the name is the one the client
+    /// keeps once it has blotted out of the answer what the request carried.
+    /// A name that spells a token of the request, or an answer too long to
+    /// search that far, can leave no name to match, and then this is false.
     pub fn is_already_exists(&self) -> bool {
         self.status_name.as_deref() == Some("ALREADY_EXISTS")
+    }
+
+    /// Whether Google named the status `PERMISSION_DENIED`: the caller may
+    /// not do what it asked. With the Google Play Developer API, look at what
+    /// the Play Console lets the service account do: its access to the app,
+    /// and the permissions the method needs.
+    ///
+    /// A quota that ran out is `RESOURCE_EXHAUSTED` and credentials that
+    /// Google cannot tie to a caller are `UNAUTHENTICATED`, which this does
+    /// not count. The name is the one the client keeps, as for
+    /// [`is_already_exists`](Self::is_already_exists).
+    pub fn is_permission_denied(&self) -> bool {
+        self.status_name.as_deref() == Some("PERMISSION_DENIED")
     }
 
     /// Whether the same request may succeed later: the status is 429 Too Many

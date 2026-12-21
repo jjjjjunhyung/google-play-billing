@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use crate::BoxError;
 use crate::client::{
     Error, TimedOut, Transport, TransportError, USER_AGENT, deadline, default_transport, methods,
-    within,
+    trace, within,
 };
 
 /// Where Google publishes the keys it signs the tokens of pushes with: the
@@ -273,7 +273,8 @@ impl PushVerifier {
             Plan::Fail(why) => return Err(PushAuthError::Keys(why.into())),
             Plan::Fetch => {}
         }
-        let fetched = self.fetch_keys().await;
+        let traced = trace::Request::new(methods::GOOGLE_PUBLIC_KEYS);
+        let fetched = trace::fetch(&traced, self.fetch_keys(&traced)).await;
         let mut cache = lock(&inner.cache);
         cache.fetches += 1;
         cache.last = Some((Instant::now(), fetched.is_ok()));
@@ -282,7 +283,8 @@ impl PushVerifier {
         Ok(keys)
     }
 
-    async fn fetch_keys(&self) -> Result<Keys, BoxError> {
+    /// Fetches Google's keys, noting the status of the answer for `traced`.
+    async fn fetch_keys(&self, traced: &trace::Request) -> Result<Keys, BoxError> {
         let inner = &*self.inner;
         let request = Request::builder()
             .method(Method::GET)
@@ -302,6 +304,7 @@ impl PushVerifier {
             .await
             .unwrap_or_else(|| Err(too_long()))?
             .into_parts();
+        traced.note(head.status.as_u16());
         let body = within(ends, body.read())
             .await
             .unwrap_or_else(|| Err(too_long()))?;

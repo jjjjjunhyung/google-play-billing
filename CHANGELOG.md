@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-21
+
+### Added
+
+- `purchases`: `SubscriptionPurchaseV2::items_granting_access_at`, the line
+  items that entitle the user at a given time, product by product, as for a
+  subscription with add-ons: those the user owns and that have not expired,
+  while the purchase is active, in its grace period or cancelled.
+- `client`: `ApiError::is_permission_denied` tells an error whose status
+  Google names `PERMISSION_DENIED`: the caller may not do what it asked, such
+  as a service account the Play Console has not given what the method needs.
+- Feature `tracing`: a span at the level `DEBUG` for each request of the
+  client and of `rtdn::PushVerifier`, with the operation it calls and the
+  status of the answer, ended by an event `done`, `refused` or `failed` with
+  how long it took. None of them holds the URL, a body or a token. Turns
+  `client` on.
+
 ## [0.2.6] - 2026-12-21
 
 ### Added
@@ -222,7 +239,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.3...v0.2.4

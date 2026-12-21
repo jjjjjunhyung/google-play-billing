@@ -916,6 +916,37 @@ async fn tells_an_error_for_what_exists_already_by_its_name() {
 }
 
 #[tokio::test]
+async fn tells_an_error_for_what_the_caller_may_not_do_by_its_name() {
+    for (status, name, denied) in [
+        (403, Some("PERMISSION_DENIED"), true),
+        // A quota that ran out, and credentials Google cannot tie to a caller.
+        (429, Some("RESOURCE_EXHAUSTED"), false),
+        (401, Some("UNAUTHENTICATED"), false),
+        (403, None, false),
+    ] {
+        let mut error = json!({ "code": status, "message": "Refused." });
+        if let Some(name) = name {
+            error["status"] = json!(name);
+        }
+        let body = json!({ "error": error });
+        let server = server_answering(status, &body.to_string()).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .products()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(api.status_name.as_deref(), name, "{status} {name:?}");
+        assert_eq!(api.is_permission_denied(), denied, "{status} {name:?}");
+        assert!(!api.is_already_exists(), "{status} {name:?}");
+    }
+}
+
+#[tokio::test]
 async fn passes_on_how_long_google_says_to_wait() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
