@@ -211,11 +211,22 @@ impl DeveloperNotification {
     /// Parses the JSON document of a notification.
     ///
     /// This is the base64-decoded `data` of the Pub/Sub message.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::Notification`] if the document is not a developer
+    /// notification.
     pub fn from_slice(json: &[u8]) -> Result<Self, ParseError> {
         serde_json::from_slice(json).map_err(|error| ParseError::Notification(error.into()))
     }
 
     /// Decodes the base64 `data` of a Pub/Sub message and parses it.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::EmptyData`] for no data, [`ParseError::Base64`] for data
+    /// that is not base64, and [`ParseError::Notification`] if what it
+    /// decodes to is not a developer notification.
     pub fn from_base64(data: &str) -> Result<Self, ParseError> {
         if data.is_empty() {
             return Err(ParseError::EmptyData);

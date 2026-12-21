@@ -3,7 +3,17 @@
 //! them through real-time developer notifications (RTDN).
 //!
 //! This crate is for backends that sell subscriptions or one-time products
-//! through Google Play.
+//! through Google Play. It runs on the server: the app buys through Google's
+//! [Play Billing Library] and sends each purchase token to the backend, which
+//! checks the purchase with this crate. It covers Google Play only, not the
+//! App Store.
+//!
+//! Around the calls themselves, it keeps the access token, the purchase token
+//! and the tokens in the body of a request out of its errors, refuses a value
+//! that would change the path of a request, sends a change a second time only
+//! when the server did not take the first, and parses a value Google adds
+//! later to an `Unknown` variant. With the `push-auth` feature it also checks
+//! the token Pub/Sub sends with a push.
 //!
 //! # What is here
 //!
@@ -92,6 +102,7 @@
 //! `Unknown` variant instead of an error.
 //!
 //! [Google Play Billing]: https://developer.android.com/google/play/billing
+//! [Play Billing Library]: https://developer.android.com/google/play/billing/integrate
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

@@ -45,13 +45,21 @@ pub struct PubsubMessage {
 impl PushEnvelope {
     /// Parses the body of a push request.
     ///
-    /// A body whose message has no ID is rejected: Pub/Sub always assigns one,
-    /// and without it repeated deliveries could not be told apart.
+    /// # Errors
+    ///
+    /// [`ParseError::Envelope`] if the body is not a push envelope, also for
+    /// one whose message has no ID: Pub/Sub always assigns one, and without
+    /// it repeated deliveries could not be told apart.
     pub fn from_slice(body: &[u8]) -> Result<Self, ParseError> {
         serde_json::from_slice(body).map_err(|error| ParseError::Envelope(error.into()))
     }
 
     /// Decodes the developer notification the message carries.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`DeveloperNotification::from_base64`] for the data of the
+    /// message.
     pub fn notification(&self) -> Result<DeveloperNotification, ParseError> {
         DeveloperNotification::from_base64(&self.message.data)
     }

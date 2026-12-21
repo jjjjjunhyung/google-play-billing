@@ -7,13 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-21
+
+### Added
+
+- `SECURITY.md`: how to report a vulnerability privately.
+
 ### Changed
 
+- The README says what the crate takes care of that a client written by hand
+  has to, that it runs on the server, and that it covers Google Play only. The
+  crate documentation says the same in short.
+- The crates.io keywords take `receipt-validation` in place of `android`, and
+  the crate is also in the `finance` category.
 - The documentation of `ApiError::status_name`, `ApiError::is_already_exists`
   and `ApiError::is_permission_denied` says that the Google Play Developer
   API gives some errors of its own without a name for the status, such as
   `404` with the reason `applicationNotFound` for an unknown package, and
   that the two checks do not count those.
+- Every public function that returns a `Result` says in an `# Errors`
+  section what makes it fail, and clippy's `missing_errors_doc` keeps it so.
 
 ## [0.2.7] - 2026-12-21
 
@@ -247,7 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.4...v0.2.5
