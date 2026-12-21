@@ -329,12 +329,67 @@ async fn report(client: &Client, token: &str, paid: Timestamp) -> Result<(), Err
 }
 ```
 
-Google Play has a report once it answers with a success status. A report
-that fails without an answer may have been recorded all the same: fetch it by
-its ID with `get` before you report it again. The app gets the external
-transaction token before the user pays, so report a transaction only once
-your payment system says it is complete. Keep the token out of your logs. The
-errors of the client leave it out.
+The app gets the external transaction token before the user pays, so report a
+transaction only once your payment system says it is complete. Record it in
+your own store first and report from there, so that a report that fails is
+made again within the 24 hours. Keep the token out of your logs. The errors of
+the client leave it out.
+
+Google Play has a report once it answers with a success status. A report that
+fails without an answer may have been recorded all the same, and one that
+Google Play turns away because it has a transaction under the ID may come from
+an earlier attempt that went through. Look the ID up, and compare what Google
+Play holds under it with your transaction before you count yours as reported:
+
+```rust,no_run
+use google_play_billing::client::{Error, ExternalTransactions};
+use google_play_billing::external_transactions::ExternalTransaction;
+
+/// What became of a report.
+enum Report {
+    /// Google Play took it.
+    Taken,
+    /// Google Play holds a transaction under the ID, which an earlier attempt
+    /// may have reported. Compare it with yours.
+    Held(ExternalTransaction),
+}
+
+/// Reports a transaction. After an error it may not be known whether Google
+/// Play has the transaction, so call this again later with the same ID, once
+/// the cause is gone. `Error::InvalidArgument` comes before anything is sent:
+/// fix the input it names, such as the ID or the transaction.
+async fn report_once(
+    transactions: ExternalTransactions<'_>,
+    id: &str,
+    transaction: &ExternalTransaction,
+) -> Result<Report, Error> {
+    let error = match transactions.create(id, transaction).await {
+        Ok(()) => return Ok(Report::Taken),
+        Err(error) => error,
+    };
+    let taken = error.as_api_error().is_some_and(|api| api.is_already_exists());
+    let unanswered = matches!(error, Error::Transport(_)) && !error.is_connect();
+    if !taken && !unanswered {
+        return Err(error);
+    }
+    match transactions.get(id).await {
+        Ok(held) => Ok(Report::Held(held)),
+        Err(lookup) if lookup.as_api_error().is_some_and(|api| api.is_not_found()) => {
+            Err(error)
+        }
+        Err(lookup) => Err(lookup),
+    }
+}
+```
+
+Compare the time of the transaction, its amounts and, for a recurring one,
+the ID of the first transaction of the series: the first payment of a
+subscription and a renewal can share the rest. A member that the transaction
+Google Play holds leaves out tells nothing either way. Report a transaction
+under an ID of its own only once you know the ID holds another one.
+
+`get` also hands back what Google Play recorded of a report: when it took it,
+the state of the transaction, and whether it was a test purchase.
 
 ## Credentials
 

@@ -49,12 +49,22 @@ Settings, as environment variables:
                             access to the app in the Play Console and, for
                             the notifications, the rights to pull from the
                             Pub/Sub subscription and to see its settings
+  GPB_ACCESS_TOKEN          in place of GPB_SERVICE_ACCOUNT_KEY: an OAuth 2.0
+                            access token of such a service account, with the
+                            scope androidpublisher and, for the
+                            notifications, pubsub. It is used as it is for
+                            the whole run, so a run must end before the
+                            token expires. tools/live-check/README.md shows
+                            how to make one without a key
   GPB_PUBSUB_SUBSCRIPTION   projects/<project>/subscriptions/<name>: a pull
                             subscription of the checker's own to the topic
                             of the app's real-time developer notifications,
                             without a dead-letter policy. The checker leases
                             the messages while a run lasts and acknowledges
-                            none, so that every run reads them all again.
+                            none, so that a later run can read them again.
+                            To be sure a run comes across a purchase, name
+                            its token in GPB_SUBSCRIPTION_TOKENS or
+                            GPB_PRODUCT_TOKENS as well
   GPB_SUBSCRIPTION_TOKENS   purchase tokens of subscriptions to check as well
   GPB_PRODUCT_TOKENS        purchase tokens of one-time products to check too
   GPB_ACT_PURCHASE          act: the fingerprint of the purchase to change, as
@@ -67,6 +77,9 @@ Settings, as environment variables:
   GPB_PUSH_AUDIENCE         push-token: the audience the token was made for
   GPB_PUSH_SERVICE_ACCOUNT  push-token: the email of the service account the
                             token was made for
+  GPB_API_BASE_URL          for tests: another server to send the requests of
+  GPB_PUBSUB_BASE_URL       the Play Developer API or of Pub/Sub to, with the
+                            credentials. Leave both unset for a real run
 ";
 
 #[tokio::main]

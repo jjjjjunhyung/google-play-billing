@@ -885,6 +885,37 @@ async fn tells_which_statuses_are_worth_retrying() {
 }
 
 #[tokio::test]
+async fn tells_an_error_for_what_exists_already_by_its_name() {
+    for (status, name, exists) in [
+        (409, Some("ALREADY_EXISTS"), true),
+        // Google answers other conflicts with 409 as well.
+        (409, Some("ABORTED"), false),
+        (409, None, false),
+        (404, Some("NOT_FOUND"), false),
+    ] {
+        let mut error = json!({ "code": status, "message": "Refused." });
+        if let Some(name) = name {
+            error["status"] = json!(name);
+        }
+        let body = json!({ "error": error });
+        let server = server_answering(status, &body.to_string()).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .products()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(api.status_name.as_deref(), name, "{status} {name:?}");
+        assert_eq!(api.is_already_exists(), exists, "{status} {name:?}");
+        assert!(!api.is_retryable(), "{status} {name:?}");
+    }
+}
+
+#[tokio::test]
 async fn passes_on_how_long_google_says_to_wait() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

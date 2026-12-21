@@ -1402,26 +1402,45 @@ impl<'a> ExternalTransactions<'a> {
     /// unique within the app and free of personal information, which can get
     /// the requests blocked, is up to you. The client refuses before anything
     /// is sent only an ID of the wrong length or with other characters, a
-    /// transaction that is both one-time and recurring, and one of the
-    /// external offers program with a transaction program code. The members
-    /// of the transaction Google Play sets are left out of the report.
+    /// transaction that is neither one-time nor recurring or that is both,
+    /// and one of the external offers program with a transaction program
+    /// code. The members of the transaction Google Play sets are left out of
+    /// the report.
     ///
     /// Google Play has the report once it answers with a success status, and
     /// the client reports it as done even if the rest of that answer does not
     /// arrive. A report that fails without an answer may have been recorded
     /// all the same: fetch the transaction by its ID to find out before you
-    /// report it again.
+    /// report it again. When Google Play turns a report away because it has
+    /// a transaction under the ID, which [`ApiError::is_already_exists`]
+    /// tells, an earlier attempt may have gone through: fetch that
+    /// transaction and compare it with yours. [`get`](Self::get) also hands
+    /// back what Google Play recorded, such as the state of the transaction
+    /// and whether it was a test purchase.
     pub async fn create(
         self,
         external_transaction_id: &str,
         transaction: &ExternalTransaction,
     ) -> Result<(), Error> {
         check_new_external_transaction_id(external_transaction_id)?;
-        if transaction.one_time_transaction.is_some() && transaction.recurring_transaction.is_some()
-        {
-            return Err(Error::InvalidArgument(
-                "an external transaction is one-time or recurring, not both",
-            ));
+        match (
+            &transaction.one_time_transaction,
+            &transaction.recurring_transaction,
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(Error::InvalidArgument(
+                    "an external transaction is one-time or recurring, not both",
+                ));
+            }
+            // What ties a report to its purchase sits in one of the two: the
+            // external transaction token, the ID of the first transaction of a
+            // series, or the program of a subscription reported by hand before.
+            (None, None) => {
+                return Err(Error::InvalidArgument(
+                    "an external transaction is one-time or recurring, and this one is neither",
+                ));
+            }
+            _ => {}
         }
         if transaction.external_offer_details.is_some()
             && transaction.transaction_program_code.is_some()
