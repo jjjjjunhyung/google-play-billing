@@ -263,6 +263,16 @@ impl ApiError {
         self.status == 410
     }
 
+    /// Whether Google named the status `ALREADY_EXISTS`: what the request
+    /// was to create exists already. For the report of an external
+    /// transaction, that is a transaction under the ID of the report.
+    ///
+    /// Google answers other conflicts with `409 Conflict` as well, such as
+    /// `ABORTED`, so the status code alone does not count.
+    pub fn is_already_exists(&self) -> bool {
+        self.status_name.as_deref() == Some("ALREADY_EXISTS")
+    }
+
     /// Whether the same request may succeed later: the status is 429 Too Many
     /// Requests or a server error (500, 502, 503 or 504).
     pub fn is_retryable(&self) -> bool {

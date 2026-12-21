@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-21
+
+### Added
+
+- `client`: `ApiError::is_already_exists` tells an error whose status Google
+  names `ALREADY_EXISTS`: what the request was to create exists already, such
+  as a transaction under the ID of a report. A `409 Conflict` of another name,
+  such as `ABORTED`, does not count.
+- Documentation: in the README, reporting an external transaction again after
+  an attempt that got no answer, or that Google Play turned away because it
+  has a transaction under the ID. In `rtdn`, the `is_test_purchase` attribute
+  that tells the notifications of test purchases once the app has a test
+  topic.
+
+### Changed
+
+- `client`: `ExternalTransactions::create` refuses a transaction that is
+  neither one-time nor recurring, before sending it. What ties a report to its
+  purchase sits in one of the two: the external transaction token, the ID of
+  the first transaction of a series, or the program of a subscription reported
+  by hand before.
+
 ## [0.2.5] - 2026-12-21
 
 ### Changed
@@ -200,7 +222,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.2...v0.2.3

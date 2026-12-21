@@ -438,6 +438,8 @@ async fn refuses_an_external_transaction_it_cannot_send_without_sending_it() {
         "ext-0",
         ExternalSubscriptionType::Recurring,
     ));
+    let mut neither = one_time_report();
+    neither.one_time_transaction = None;
 
     let refund = RefundExternalTransactionRequest::full("2026-03-01T00:00:00Z".parse().unwrap());
 
@@ -447,6 +449,7 @@ async fn refuses_an_external_transaction_it_cannot_send_without_sending_it() {
 
     let errors = [
         external.create("ext-1", &both).await.unwrap_err(),
+        external.create("ext-1", &neither).await.unwrap_err(),
         external.create("ext-1", &offered).await.unwrap_err(),
         // IDs Google Play does not take for a new transaction.
         external.create("", &one_time_report()).await.unwrap_err(),

@@ -74,6 +74,20 @@
 //! the notification JSON directly. Parse it with
 //! [`DeveloperNotification::from_slice`].
 //!
+//! # Test purchases
+//!
+//! Google Play can send the notifications of the purchases that license
+//! testers make with test payment methods to a test topic of the app's own.
+//! Once a test topic is set, every notification on either topic carries the
+//! attribute `is_test_purchase`: a push hands it over in
+//! [`PubsubMessage::attributes`], and a pull subscriber finds it among the
+//! attributes of the messages it pulls. The purchase tells as well: a test
+//! purchase has
+//! [`test_purchase`](crate::purchases::SubscriptionPurchaseV2::test_purchase)
+//! or
+//! [`test_purchase_context`](crate::purchases::ProductPurchaseV2::test_purchase_context)
+//! set.
+//!
 //! # Values this crate does not know
 //!
 //! Google adds notification kinds and type codes over time. An unknown kind
