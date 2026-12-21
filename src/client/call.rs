@@ -27,8 +27,8 @@ pub(crate) struct Prepared {
 ///
 /// Await the call for the `T`. Await [`raw`](Self::raw) instead to get the
 /// body of the answer as well, the JSON text as the transport received it:
-/// to keep it, to read a member this crate does not know yet, or to read the
-/// body some other way when this crate cannot.
+/// to keep it, to read a member Google adds later, or to decode the body your
+/// own way.
 ///
 /// ```no_run
 /// use google_play_billing::client::{Client, Error};
@@ -71,10 +71,9 @@ impl<'a, T> Call<'a, T> {
     /// Sends the call, and hands back the body of a success answer together
     /// with what this crate makes of it.
     ///
-    /// A body this crate cannot decode is no error here: the
-    /// [`RawResponse`] holds the body and the decoding error. Every other
-    /// failure, such as an error status, is an error as it is for the call
-    /// itself.
+    /// A body that does not decode is no error here: the [`RawResponse`]
+    /// holds the body and the decoding error. Every other failure, such as an
+    /// error status, is an error as it is for the call itself.
     pub async fn raw(self) -> Result<RawResponse<T>, Error> {
         let decode = self.decode;
         self.send(|body, blotter| {

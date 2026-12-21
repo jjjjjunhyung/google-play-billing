@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-21
+
+### Changed
+
+- The README status, and the documentation of `Call::raw` and of the integer
+  fields of notifications, are reworded. The API and its behaviour are
+  unchanged.
+
 ## [0.2.4] - 2026-12-21
 
 ### Changed
@@ -98,7 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ResponseBody` that reads the rest. `ReqwestTransport` is the transport a
   client uses unless it is given another, and another transport can wrap it.
 - `client`: `Call::raw` hands back the body of an answer as Google sent it,
-  with what the crate makes of it, also when the crate cannot decode it.
+  with what the crate makes of it, whether the body decodes or not.
 - `client`: `ClientBuilder::token_timeout` limits the time getting an access
   token may take, 30 seconds unless it says otherwise.
 - `client`: `Error::is_timeout` and `Error::is_connect` tell a request that
@@ -192,7 +200,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.1...v0.2.2
