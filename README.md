@@ -412,8 +412,8 @@ by a request that failed, unless `is_connect` says it was not sent.
 ## Answers as Google sent them
 
 A method that fetches a resource also hands back the body of the answer, the
-JSON text untouched by this crate. Keep it for an audit, read a member this
-crate does not know yet, or read the body yourself when this crate cannot:
+JSON text untouched by this crate. Keep it for an audit, read a member Google
+adds later, or decode the body your own way:
 
 ```rust,no_run
 use google_play_billing::client::{Client, Error};
@@ -527,9 +527,8 @@ misses does not go unnoticed.
 
 ## Status
 
-The types are checked against Google's description of the API, and the client
-against a mock of it. The error handling of the client has also run against
-the real API.
+The types are checked against Google's description of the API, and so are the
+requests the client sends.
 
 `PushVerifier` has checked a real token with Google's public keys: an ID token
 Google signed for a service account, with its email, the kind of token Pub/Sub

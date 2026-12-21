@@ -39,8 +39,8 @@
 //! A method that answers with a resource, such as
 //! [`Subscriptions::get`], returns a [`Call`]. Awaiting it gives the
 //! resource. [`Call::raw`] gives the body of the answer as well, the JSON
-//! text untouched by this crate, for keeping it or for reading what this
-//! crate does not.
+//! text untouched by this crate, for keeping it or for decoding it your own
+//! way.
 //!
 //! # Sending requests
 //!

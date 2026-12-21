@@ -84,10 +84,9 @@
 //!
 //! Google's samples write `eventTimeMillis` as a string, while its reference
 //! types the field as a number. `eventTimeMillis` and the type codes are
-//! therefore read from a JSON integer or from a string holding a decimal
-//! integer. A number with a fraction or an exponent is rejected. Whether the
-//! number `-0` counts as an integer is up to `serde_json` and varies with its
-//! version, its features and the way the JSON is read.
+//! therefore read from a number that the JSON parser reads as an integer, or
+//! from a string holding a decimal integer. A number with a fraction or an
+//! exponent is rejected.
 //!
 //! # Logging
 //!
