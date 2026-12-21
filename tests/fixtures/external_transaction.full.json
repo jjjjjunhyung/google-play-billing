@@ -1,0 +1,52 @@
+{
+  "createTime": "2026-01-02T03:04:05.670Z",
+  "currentPreTaxAmount": {
+    "currency": "currency-value",
+    "priceMicros": "42"
+  },
+  "currentTaxAmount": {
+    "currency": "currency-value",
+    "priceMicros": "42"
+  },
+  "externalContentLinkDetails": {
+    "externalAppCategory": "APP",
+    "installedAppPackage": "installedAppPackage-value",
+    "linkType": "LINK_TO_DIGITAL_CONTENT_OFFER"
+  },
+  "externalOfferDetails": {
+    "appDownloadEventExternalTransactionId": "appDownloadEventExternalTransactionId-value",
+    "installedAppCategory": "APP",
+    "installedAppPackage": "installedAppPackage-value",
+    "linkType": "LINK_TO_DIGITAL_CONTENT_OFFER"
+  },
+  "externalTransactionId": "externalTransactionId-value",
+  "oneTimeTransaction": {
+    "externalTransactionToken": "externalTransactionToken-value"
+  },
+  "originalPreTaxAmount": {
+    "currency": "currency-value",
+    "priceMicros": "42"
+  },
+  "originalTaxAmount": {
+    "currency": "currency-value",
+    "priceMicros": "42"
+  },
+  "packageName": "packageName-value",
+  "recurringTransaction": {
+    "externalSubscription": {
+      "subscriptionType": "RECURRING"
+    },
+    "externalTransactionToken": "externalTransactionToken-value",
+    "initialExternalTransactionId": "initialExternalTransactionId-value",
+    "migratedTransactionProgram": "USER_CHOICE_BILLING",
+    "otherRecurringProduct": {}
+  },
+  "testPurchase": {},
+  "transactionProgramCode": 7,
+  "transactionState": "TRANSACTION_REPORTED",
+  "transactionTime": "2026-01-02T03:04:05.670Z",
+  "userTaxAddress": {
+    "administrativeArea": "administrativeArea-value",
+    "regionCode": "regionCode-value"
+  }
+}

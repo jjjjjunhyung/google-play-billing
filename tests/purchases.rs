@@ -8,6 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use google_play_billing::Timestamp;
+use google_play_billing::external_transactions::{
+    ExternalContentAppCategory, ExternalContentLinkType, ExternalOfferAppCategory,
+    ExternalOfferLinkType, ExternalSubscriptionType, ExternalTransaction,
+    ExternalTransactionProgram, ExternalTransactionState, RefundExternalTransactionRequest,
+};
 use google_play_billing::orders::{
     OfferPhase, Order, OrderState, OrdersReviewRefundRequest, PartialRefundState, RefundPreference,
     RefundReason, SalesChannel,
@@ -93,6 +98,20 @@ fn models_every_field_of_subscription_purchase_v2() {
 fn models_every_field_of_product_purchase_v2() {
     assert_models_every_field::<ProductPurchaseV2>(include_str!(
         "fixtures/product_purchase_v2.full.json"
+    ));
+}
+
+#[test]
+fn models_every_field_of_external_transaction() {
+    assert_models_every_field::<ExternalTransaction>(include_str!(
+        "fixtures/external_transaction.full.json"
+    ));
+}
+
+#[test]
+fn models_every_field_of_refund_external_transaction_request() {
+    assert_models_every_field::<RefundExternalTransactionRequest>(include_str!(
+        "fixtures/refund_external_transaction_request.full.json"
     ));
 }
 
@@ -195,6 +214,13 @@ fn names_every_constant_of_every_enum_field() {
     check!("SubscriptionDetails.offerPhase" => OfferPhase);
     check!("ProrationPeriodDetails.originalOfferPhase" => OfferPhase);
     check!("OrdersReviewRefundRequest.refundPreference" => RefundPreference);
+    check!("ExternalTransaction.transactionState" => ExternalTransactionState);
+    check!("ExternalSubscription.subscriptionType" => ExternalSubscriptionType);
+    check!("RecurringExternalTransaction.migratedTransactionProgram" => ExternalTransactionProgram);
+    check!("ExternalOfferDetails.linkType" => ExternalOfferLinkType);
+    check!("ExternalOfferDetails.installedAppCategory" => ExternalOfferAppCategory);
+    check!("ExternalContentLinkDetails.linkType" => ExternalContentLinkType);
+    check!("ExternalContentLinkDetails.externalAppCategory" => ExternalContentAppCategory);
 
     assert!(
         unchecked.is_empty(),
@@ -255,6 +281,46 @@ fn reads_the_enum_fields_of_a_response_into_named_variants() {
     assert_eq!(
         by_user.cancel_survey_result.as_ref().unwrap().reason,
         CancelSurveyReason::NotEnoughUsage
+    );
+
+    let external: ExternalTransaction =
+        serde_json::from_str(include_str!("fixtures/external_transaction.full.json")).unwrap();
+    let recurring = external.recurring_transaction.as_ref().unwrap();
+    let offer_details = external.external_offer_details.as_ref().unwrap();
+    let link_details = external.external_content_link_details.as_ref().unwrap();
+
+    assert_eq!(
+        external.transaction_state,
+        ExternalTransactionState::Reported
+    );
+    assert_eq!(
+        recurring
+            .external_subscription
+            .as_ref()
+            .unwrap()
+            .subscription_type,
+        ExternalSubscriptionType::Recurring
+    );
+    assert_eq!(
+        recurring.migrated_transaction_program,
+        ExternalTransactionProgram::UserChoiceBilling
+    );
+    // The two programs spell their link types alike, in enums of their own.
+    assert_eq!(
+        offer_details.link_type,
+        ExternalOfferLinkType::DigitalContentOffer
+    );
+    assert_eq!(
+        offer_details.installed_app_category,
+        ExternalOfferAppCategory::App
+    );
+    assert_eq!(
+        link_details.link_type,
+        ExternalContentLinkType::DigitalContentOffer
+    );
+    assert_eq!(
+        link_details.external_app_category,
+        ExternalContentAppCategory::App
     );
 
     let product: ProductPurchaseV2 =
@@ -419,6 +485,122 @@ fn access_follows_the_subscription_state() {
         let purchase = subscription_in(state, later);
         assert_eq!(purchase.grants_access_at(now), expected, "{state}");
     }
+}
+
+#[test]
+fn finds_the_account_of_a_purchase_or_of_the_expired_one_it_resubscribes() {
+    let attached = json!({ "obfuscatedExternalAccountId": "account-1" });
+    let expired = json!({
+        "expiredPurchaseToken": "old-token",
+        "expiredExternalAccountIdentifiers": { "obfuscatedExternalAccountId": "account-0" },
+    });
+    let account = |json: Value| {
+        subscription(json)
+            .account_identifiers()
+            .and_then(|identifiers| identifiers.obfuscated_external_account_id.clone())
+    };
+
+    assert_eq!(
+        account(json!({ "externalAccountIdentifiers": attached })).as_deref(),
+        Some("account-1")
+    );
+    // A resubscription made in the Play Store carries those of the expired
+    // subscription.
+    assert_eq!(
+        account(json!({ "outOfAppPurchaseContext": expired })).as_deref(),
+        Some("account-0")
+    );
+    // Identifiers with nothing in them do not hide the expired ones.
+    for nothing in [json!({}), json!({ "obfuscatedExternalAccountId": "" })] {
+        assert_eq!(
+            account(
+                json!({ "externalAccountIdentifiers": nothing, "outOfAppPurchaseContext": expired })
+            )
+            .as_deref(),
+            Some("account-0")
+        );
+    }
+    assert_eq!(
+        account(
+            json!({ "externalAccountIdentifiers": attached, "outOfAppPurchaseContext": expired })
+        )
+        .as_deref(),
+        Some("account-1")
+    );
+    assert!(subscription(json!({})).account_identifiers().is_none());
+    assert!(
+        subscription(
+            json!({ "outOfAppPurchaseContext": { "expiredExternalAccountIdentifiers": {} } })
+        )
+        .account_identifiers()
+        .is_none()
+    );
+}
+
+#[test]
+fn names_the_earlier_purchase_by_its_linked_or_its_expired_token() {
+    let earlier = |json: Value| {
+        subscription(json)
+            .earlier_purchase_token()
+            .map(str::to_owned)
+    };
+    let expired = json!({ "expiredPurchaseToken": "expired-token" });
+
+    assert_eq!(
+        earlier(json!({ "linkedPurchaseToken": "linked-token" })).as_deref(),
+        Some("linked-token")
+    );
+    assert_eq!(
+        earlier(json!({ "outOfAppPurchaseContext": expired })).as_deref(),
+        Some("expired-token")
+    );
+    assert_eq!(
+        earlier(
+            json!({ "linkedPurchaseToken": "linked-token", "outOfAppPurchaseContext": expired })
+        )
+        .as_deref(),
+        Some("linked-token")
+    );
+    assert_eq!(earlier(json!({})), None);
+}
+
+#[test]
+fn names_the_replaced_purchase_only_once_the_replacement_took_effect() {
+    let cases = [
+        ("SUBSCRIPTION_STATE_ACTIVE", true),
+        ("SUBSCRIPTION_STATE_IN_GRACE_PERIOD", true),
+        ("SUBSCRIPTION_STATE_ON_HOLD", true),
+        ("SUBSCRIPTION_STATE_PAUSED", true),
+        ("SUBSCRIPTION_STATE_CANCELED", true),
+        ("SUBSCRIPTION_STATE_EXPIRED", true),
+        // Still waiting for its payment, or cancelled while it waited: the
+        // old subscription goes on.
+        ("SUBSCRIPTION_STATE_PENDING", false),
+        ("SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED", false),
+        ("SUBSCRIPTION_STATE_UNSPECIFIED", false),
+        ("SUBSCRIPTION_STATE_NOT_KNOWN_YET", false),
+    ];
+
+    for (state, replaced) in cases {
+        let purchase = subscription(json!({
+            "subscriptionState": state,
+            "linkedPurchaseToken": "old-token",
+        }));
+        let expected = replaced.then_some("old-token");
+        assert_eq!(purchase.replaced_purchase_token(), expected, "{state}");
+        // The earlier purchase still leads to the user.
+        assert_eq!(
+            purchase.earlier_purchase_token(),
+            Some("old-token"),
+            "{state}"
+        );
+    }
+    let unlinked = subscription(json!({
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "outOfAppPurchaseContext": { "expiredPurchaseToken": "expired-token" },
+    }));
+    // An expired purchase is not replaced: it had ended.
+    assert_eq!(unlinked.replaced_purchase_token(), None);
 }
 
 #[test]

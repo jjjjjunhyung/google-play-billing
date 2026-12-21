@@ -15,6 +15,10 @@ const PURCHASE_TOKEN: &str = "[purchase token]";
 /// What stands in an error for a refund token the server echoed.
 const REFUND_TOKEN: &str = "[refund token]";
 
+/// What stands in an error for an external transaction token the server
+/// echoed.
+const EXTERNAL_TRANSACTION_TOKEN: &str = "[external transaction token]";
+
 /// What stands in an error for an access token the server echoed.
 const ACCESS_TOKEN: &str = "[access token]";
 
@@ -37,16 +41,17 @@ const MOST_COMPARISONS: usize = 100_000;
 /// An error from the [`Client`](super::Client).
 ///
 /// The tokens of the request are kept out of the messages: the access token,
-/// and the purchase token or, for a refund review, the refund token. Request
-/// URLs are stripped from transport errors. Where the answer of a server
-/// repeats one of the tokens, as a proxy may do when it quotes the request,
-/// the token is blotted out, whether it is written as it was given or
-/// percent-encoded, once or twice. A refund token travels in the body of its
-/// request, so it is also blotted out the way the JSON of the body spells
-/// it, and the way JSON spells that once more, as when a server quotes the
-/// body inside a JSON text of its own. There is no telling how else a server
-/// may write a body it repeats, so an answer to a refund review that is not
-/// in Google's error format is not quoted at all.
+/// and the purchase token, or the token in the body of a refund review or of
+/// the report of an external transaction. Request URLs are stripped from
+/// transport errors. Where the answer of a server repeats one of the tokens,
+/// as a proxy may do when it quotes the request, the token is blotted out,
+/// whether it is written as it was given or percent-encoded, once or twice.
+/// A token in the body of the request is also blotted out the way the JSON
+/// of the body spells it, and the way JSON spells that once more, as when a
+/// server quotes the body inside a JSON text of its own. There is no telling
+/// how else a server may write a body it repeats, so an answer to a request
+/// with a token in its body that is not in Google's error format is not
+/// quoted at all.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -213,8 +218,9 @@ pub struct ApiError {
     /// HTTP status code of the response.
     pub status: u16,
     /// The message Google sent. If the body was not in Google's error format,
-    /// the beginning of the body, or nothing if the request was a refund
-    /// review.
+    /// the beginning of the body, or nothing if the request carried a token
+    /// in its body: a refund review, or the report of an external
+    /// transaction with its token.
     pub message: String,
     /// Google's name for the status, such as `NOT_FOUND`, if the body had one.
     pub status_name: Option<String>,
@@ -535,6 +541,12 @@ pub(crate) enum Secret<'a> {
         token: &'a str,
         in_json: [&'a str; 2],
     },
+    /// The external transaction token in the body of a report, in the same
+    /// three spellings as a refund token.
+    ExternalTransactionToken {
+        token: &'a str,
+        in_json: [&'a str; 2],
+    },
 }
 
 /// Blots what a request carried out of the texts of its response: the
@@ -584,17 +596,25 @@ impl<'a> Blotter<'a> {
     }
 
     pub(crate) fn for_request(secret: Secret<'a>, access_token: &'a str) -> Self {
-        let quotes_other_formats = !matches!(secret, Secret::RefundToken { .. });
+        let quotes_other_formats = !matches!(
+            secret,
+            Secret::RefundToken { .. } | Secret::ExternalTransactionToken { .. }
+        );
+        // A token JSON leaves as it is has one spelling only.
+        let in_body = |token, in_json: [&'a str; 2], stand_in| {
+            if in_json[0] == token {
+                ([token, "", ""], stand_in)
+            } else {
+                ([token, in_json[0], in_json[1]], stand_in)
+            }
+        };
         // An empty token is spelled nowhere, and is not searched for.
         let (spellings, stand_in) = match secret {
             Secret::None => (["", "", ""], PURCHASE_TOKEN),
             Secret::PurchaseToken(token) => ([token, "", ""], PURCHASE_TOKEN),
-            // A token JSON leaves as it is has one spelling only.
-            Secret::RefundToken { token, in_json } if in_json[0] == token => {
-                ([token, "", ""], REFUND_TOKEN)
-            }
-            Secret::RefundToken { token, in_json } => {
-                ([token, in_json[0], in_json[1]], REFUND_TOKEN)
+            Secret::RefundToken { token, in_json } => in_body(token, in_json, REFUND_TOKEN),
+            Secret::ExternalTransactionToken { token, in_json } => {
+                in_body(token, in_json, EXTERNAL_TRANSACTION_TOKEN)
             }
         };
         let secret = |text: &'a str| Token {

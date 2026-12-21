@@ -18,6 +18,9 @@
 //! - [`orders`]: the order resource, which says what was paid for a purchase
 //!   and what was refunded, and what Google Play is told about a chargeback
 //!   under review.
+//! - [`external_transactions`]: what an app with alternative billing or
+//!   external offers reports to Google Play of the transactions it made
+//!   outside Google Play's billing.
 #![cfg_attr(
     feature = "client",
     doc = "- [`client`]: an HTTP client that fetches those resources, acknowledges or consumes purchases, changes subscriptions and refunds orders."
@@ -89,6 +92,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod external_transactions;
 pub mod orders;
 pub mod purchases;
 pub mod rtdn;
