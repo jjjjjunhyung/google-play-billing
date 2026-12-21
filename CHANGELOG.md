@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-22
+
+### Changed
+
+- The crates.io keywords keep together the words searched for together:
+  `android-iap`, `android-subscription` and `purchase-validation` take the
+  place of `google-play`, `android` and `iap`.
+
 ## [0.2.9] - 2026-12-21
 
 ### Changed
@@ -266,7 +274,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...HEAD
+[0.2.10]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.6...v0.2.7
