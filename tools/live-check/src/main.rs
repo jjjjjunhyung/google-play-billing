@@ -114,16 +114,19 @@ async fn push_token() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let report = live_check::push::run(&settings, |audience: &str, account: &str| {
+    let checked = live_check::push::run(&settings, |audience: &str, account: &str| {
         PushVerifier::builder()
             .audience(audience)
             .service_account(account)
             .build()
     })
     .await;
-    if report.findings().is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
+    match checked {
+        Ok(report) if report.findings().is_empty() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::from(1),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
     }
 }

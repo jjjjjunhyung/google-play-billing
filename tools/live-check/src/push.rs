@@ -8,7 +8,7 @@
 use std::io;
 
 use google_play_billing::client::Error;
-use google_play_billing::rtdn::{PushAuthError, PushToken, PushVerifier};
+use google_play_billing::rtdn::{PushAuthError, PushVerifier};
 
 use crate::report::Report;
 
@@ -59,87 +59,77 @@ impl PushSettings {
 /// Checks the token with verifiers `verifier` builds for an audience and a
 /// service account. The token has to pass for those it was made for, and be
 /// turned away for another audience, for another service account and with
-/// a signature that was changed.
+/// a signature that was changed. If a verifier cannot be built, nothing is
+/// checked and the run fails.
 pub async fn run(
     settings: &PushSettings,
     verifier: impl Fn(&str, &str) -> Result<PushVerifier, Error>,
-) -> Report {
-    let mut report = Report::default();
-    report.say("== push token");
-    let push = format!("Bearer {}", settings.token);
+) -> Result<Report, String> {
+    let built = |audience: &str, account: &str| {
+        verifier(audience, account).map_err(|error| format!("no push verifier: {error}"))
+    };
     let (audience, account) = (
         settings.audience.as_str(),
         settings.service_account.as_str(),
     );
-
-    match verify(&verifier, audience, account, &push).await {
-        Ok(Ok(token)) => report.say(format!(
-            "  passes  for the audience and the service account given: issued at {}, expires at {}",
-            token.issued_at, token.expires_at
-        )),
-        Ok(Err(error)) => report.finding(format!(
-            "push token: turned away for the audience and the service account given: {error}"
-        )),
-        Err(error) => report.finding(format!("push token: no verifier: {error}")),
-    }
-
+    let push = format!("Bearer {}", settings.token);
+    let given = built(audience, account)?;
+    // The other audience and service account are made from the given ones,
+    // so that they differ from them whatever they are.
     let cases = [
         Case {
             what: "another audience",
-            audience: format!("{audience}/not-this-one"),
-            account: account.to_owned(),
+            verifier: built(&format!("{audience}/not-this-one"), account)?,
             push: push.clone(),
             expected: |error| matches!(error, PushAuthError::WrongAudience),
         },
         Case {
             what: "another service account",
-            audience: audience.to_owned(),
-            account: "someone-else@example.iam.gserviceaccount.com".to_owned(),
+            verifier: built(audience, &format!("not-{account}"))?,
             push: push.clone(),
             expected: |error| matches!(error, PushAuthError::WrongServiceAccount),
         },
         Case {
             what: "a changed signature",
-            audience: audience.to_owned(),
-            account: account.to_owned(),
+            verifier: given.clone(),
             push: format!("Bearer {}", changed_signature(&settings.token)),
             expected: |error| matches!(error, PushAuthError::InvalidSignature),
         },
     ];
+
+    let mut report = Report::default();
+    report.say("== push token");
+    match given.verify(&push).await {
+        Ok(token) => report.say(format!(
+            "  passes  for the audience and the service account given: issued at {}, expires at {}",
+            token.issued_at, token.expires_at
+        )),
+        Err(error) => report.finding(format!(
+            "push token: turned away for the audience and the service account given: {error}"
+        )),
+    }
     for case in cases {
         let what = case.what;
-        match verify(&verifier, &case.audience, &case.account, &case.push).await {
-            Ok(Err(error)) if (case.expected)(&error) => {
+        match case.verifier.verify(&case.push).await {
+            Err(error) if (case.expected)(&error) => {
                 report.say(format!("  turned away  for {what}: {error}"));
             }
-            Ok(Err(error)) => report.finding(format!(
+            Err(error) => report.finding(format!(
                 "push token: for {what}, turned away for the wrong reason: {error}"
             )),
-            Ok(Ok(_)) => report.finding(format!("push token: passes for {what}")),
-            Err(error) => report.finding(format!("push token: no verifier: {error}")),
+            Ok(_) => report.finding(format!("push token: passes for {what}")),
         }
     }
-
     report.say(format!("findings: {}", report.findings().len()));
-    report
+    Ok(report)
 }
 
 /// A check the token has to fail.
 struct Case {
     what: &'static str,
-    audience: String,
-    account: String,
+    verifier: PushVerifier,
     push: String,
     expected: fn(&PushAuthError) -> bool,
-}
-
-async fn verify(
-    verifier: &impl Fn(&str, &str) -> Result<PushVerifier, Error>,
-    audience: &str,
-    account: &str,
-    push: &str,
-) -> Result<Result<PushToken, PushAuthError>, Error> {
-    Ok(verifier(audience, account)?.verify(push).await)
 }
 
 /// The token with the first character of its signature changed to another
@@ -184,6 +174,25 @@ mod tests {
         ),
     ];
 
+    /// An RS256 token that names no key: it is turned away before any key
+    /// is fetched.
+    const NO_KEY: &str = "eyJhbGciOiJSUzI1NiJ9.e30.ZZsecretZZ";
+
+    fn fake() -> PushSettings {
+        PushSettings {
+            token: NO_KEY.to_owned(),
+            audience: "https://example.com/rtdn".to_owned(),
+            service_account: "rtdn-push@my-project.iam.gserviceaccount.com".to_owned(),
+        }
+    }
+
+    fn verifier(audience: &str, account: &str) -> Result<PushVerifier, Error> {
+        PushVerifier::builder()
+            .audience(audience)
+            .service_account(account)
+            .build()
+    }
+
     #[test]
     fn reads_the_token_from_the_file_and_trims_it() {
         let read = settings(&ALL, Ok("  eyJ.a.b\n".to_owned())).unwrap();
@@ -217,5 +226,25 @@ mod tests {
     fn changes_the_first_character_of_the_signature_only() {
         assert_eq!(changed_signature("h.p.Xsig"), "h.p.Asig");
         assert_eq!(changed_signature("h.p.Asig"), "h.p.Bsig");
+    }
+
+    #[tokio::test]
+    async fn finds_a_bad_token_without_printing_it() {
+        let report = run(&fake(), verifier).await.unwrap();
+        assert_eq!(report.findings().len(), 4, "{:?}", report.lines());
+        for line in report.lines() {
+            for secret in ["eyJ", "secret", "my-project"] {
+                assert!(!line.contains(secret), "{line}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn checks_nothing_without_a_verifier() {
+        let error = run(&fake(), |_, _| PushVerifier::builder().build())
+            .await
+            .err()
+            .unwrap();
+        assert!(error.starts_with("no push verifier: "), "{error}");
     }
 }
