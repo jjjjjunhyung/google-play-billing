@@ -19,8 +19,8 @@ use google_play_billing::external_transactions::{
 use google_play_billing::orders::{OrderState, OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
     CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
-    PurchaseState, RevocationContext, SchedulePlanTransitionRequest, SubscriptionState,
-    TransitionState, VoidedReason,
+    ExternalAccountIds, PurchaseState, RevocationContext, SchedulePlanTransitionRequest,
+    SubscriptionPurchasesAcknowledgeRequest, SubscriptionState, TransitionState, VoidedReason,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{any, body_json, header, method, path};
@@ -167,6 +167,41 @@ async fn acknowledges_subscription() {
         .acknowledge("monthly001", "PURCHASE_TOKEN")
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn acknowledges_a_resubscription_with_the_ids_of_its_user() {
+    let ids = ExternalAccountIds::new("account-1").with_obfuscated_profile_id("profile-1");
+    let ids_alone = json!({
+        "externalAccountIds": {
+            "obfuscatedAccountId": "account-1",
+            "obfuscatedProfileId": "profile-1"
+        }
+    });
+    // The fixture holds every member of the body.
+    let everything = body_fixture(include_str!(
+        "fixtures/subscription_purchases_acknowledge_request.full.json"
+    ));
+    let cases = [
+        (SubscriptionPurchasesAcknowledgeRequest::new(ids), ids_alone),
+        (
+            serde_json::from_value(everything.clone()).unwrap(),
+            everything,
+        ),
+    ];
+
+    for (request, body) in cases {
+        let route = "/subscriptions/monthly001/tokens/PURCHASE_TOKEN:acknowledge";
+        let server = server_expecting_post(route, body).await;
+        let client = client_for(server.uri());
+
+        client
+            .app(PACKAGE)
+            .subscriptions()
+            .acknowledge_with("monthly001", "PURCHASE_TOKEN", &request)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -943,6 +978,37 @@ async fn tells_an_error_for_what_the_caller_may_not_do_by_its_name() {
         assert_eq!(api.status_name.as_deref(), name, "{status} {name:?}");
         assert_eq!(api.is_permission_denied(), denied, "{status} {name:?}");
         assert!(!api.is_already_exists(), "{status} {name:?}");
+    }
+}
+
+#[tokio::test]
+async fn tells_errors_without_a_name_by_the_reasons_of_googles_reference() {
+    for (status, reason, denied, concurrent) in [
+        (403, "userInsufficientPermission", true, false),
+        (409, "concurrentUpdate", false, true),
+        // The status alone does not count, nor a concurrent update without
+        // the status that says the request was turned down.
+        (403, "forbidden", false, false),
+        (409, "conflict", false, false),
+        (400, "concurrentUpdate", false, false),
+    ] {
+        let entry = json!({ "domain": "androidpublisher", "reason": reason });
+        let body = json!({ "error": { "code": status, "message": "Refused.", "errors": [entry] } });
+        let server = server_answering(status, &body.to_string()).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(api.status_name, None, "{status} {reason}");
+        assert_eq!(api.is_permission_denied(), denied, "{status} {reason}");
+        assert_eq!(api.is_concurrent_update(), concurrent, "{status} {reason}");
+        assert_eq!(api.is_retryable(), concurrent, "{status} {reason}");
     }
 }
 

@@ -10,24 +10,33 @@ wrong type, shows up as a difference.
 It also writes enum_values.json, the constants the document lists for every
 enum field of those resources. The tests check that each has a named variant.
 
-Usage:
-    python3 tools/gen_fixtures.py [path/to/discovery.json]
+The document says nothing about the real-time developer notifications. Their
+type codes come from Google's reference of them, a web page, and are written
+to rtdn_codes.json. The tests check that the crate names the same codes.
 
-Without an argument the discovery document is downloaded from Google. Run it
-again when Google revises the API, then fix whatever the tests report.
+Usage:
+    python3 tools/gen_fixtures.py [path/to/discovery.json [path/to/rtdn-reference.html]]
+
+What is not given is downloaded from Google. Run it before each release, then
+fix whatever the tests report.
 """
 
+import html
 import json
 import pathlib
+import re
 import sys
 import urllib.request
 
 DISCOVERY_URL = "https://androidpublisher.googleapis.com/$discovery/rest?version=v3"
+RTDN_URL = "https://developer.android.com/google/play/billing/rtdn-reference?hl=en"
 ROOTS = {
     "SubscriptionPurchaseV2": "subscription_purchase_v2.full.json",
     "ProductPurchaseV2": "product_purchase_v2.full.json",
     "VoidedPurchasesListResponse": "voided_purchases_list_response.full.json",
     "BatchGetOrdersResponse": "batch_get_orders_response.full.json",
+    "SubscriptionPurchasesAcknowledgeRequest": "subscription_purchases_acknowledge_request.full.json",
+    "ProductPurchasesAcknowledgeRequest": "product_purchases_acknowledge_request.full.json",
     "CancelSubscriptionPurchaseRequest": "cancel_subscription_purchase_request.full.json",
     "RevokeSubscriptionPurchaseRequest": "revoke_subscription_purchase_request.full.json",
     "DeferSubscriptionPurchaseRequest": "defer_subscription_purchase_request.full.json",
@@ -44,11 +53,12 @@ ROOTS = {
 OUT_DIR = pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
 
-def load_discovery(argv):
-    if len(argv) > 1:
-        return json.loads(pathlib.Path(argv[1]).read_text(encoding="utf-8"))
-    with urllib.request.urlopen(DISCOVERY_URL, timeout=30) as response:
-        return json.load(response)
+def load(argv, position, url):
+    """The text of the file given as an argument, or what is at the URL."""
+    if len(argv) > position:
+        return pathlib.Path(argv[position]).read_text(encoding="utf-8")
+    with urllib.request.urlopen(url, timeout=30) as response:
+        return response.read().decode("utf-8")
 
 
 def sample(schemas, node, name):
@@ -112,8 +122,21 @@ def collect_enums(schemas, label, node, visited, found):
         collect_enums(schemas, f"{label}.{name}", child, visited, found)
 
 
+def notification_codes(page):
+    """The type codes of the notifications, by name.
+
+    The page lists them as "(4) SUBSCRIPTION_PURCHASED". The one reason of a
+    refund stands in a sentence, as "CHARGEBACK (7)".
+    """
+    text = html.unescape(re.sub(r"<[^>]+>", "", page))
+    found = [(name, code) for code, name in re.findall(r"\((\d+)\)\s+([A-Z][A-Z_]+)", text)]
+    found += re.findall(r"([A-Z][A-Z_]+)\s+\((\d+)\)", text)
+    return {name: int(code) for name, code in found}
+
+
 def main(argv):
-    discovery = load_discovery(argv)
+    discovery = json.loads(load(argv, 1, DISCOVERY_URL))
+    codes = notification_codes(load(argv, 2, RTDN_URL))
     schemas = discovery["schemas"]
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     enums = {}
@@ -127,6 +150,9 @@ def main(argv):
     text = json.dumps(enums, indent=2, sort_keys=True) + "\n"
     (OUT_DIR / "enum_values.json").write_text(text, encoding="utf-8")
     print(f"enum_values.json: {len(enums)} enum fields")
+    text = json.dumps(codes, indent=2, sort_keys=True) + "\n"
+    (OUT_DIR / "rtdn_codes.json").write_text(text, encoding="utf-8")
+    print(f"rtdn_codes.json: {len(codes)} codes")
     (OUT_DIR / "REVISION").write_text(discovery["revision"] + "\n", encoding="utf-8")
 
 

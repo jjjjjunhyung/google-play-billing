@@ -25,7 +25,8 @@ pub struct ProductPurchaseV2 {
         serialize_with = "crate::serde_util::google_datetime"
     )]
     pub purchase_completion_time: Option<Timestamp>,
-    /// ID of the order. Absent if the purchase has no order.
+    /// ID of the order. Absent if the purchase has no order, such as one made
+    /// with a promo code or a Play Games reward.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_id: Option<String>,
     /// Whether the purchase has been acknowledged.
@@ -60,6 +61,11 @@ impl ProductPurchaseV2 {
     ///
     /// Google's guidance is to give the user the product only in this state,
     /// not while the purchase is pending.
+    ///
+    /// A purchase stays in this state once it is acknowledged or consumed, so
+    /// this does not tell whether the user has the product already. Record
+    /// the purchase token with what you give, and give it once for each
+    /// token.
     pub fn is_purchased(&self) -> bool {
         self.purchase_state() == PurchaseState::Purchased
     }
@@ -130,7 +136,12 @@ pub struct ProductOfferDetails {
     /// purchase option.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub offer_tags: Vec<String>,
-    /// Quantity that was purchased.
+    /// Quantity that was purchased. It can be more than one if the Play
+    /// Console lets users buy several of the product at once: give the user
+    /// that many.
+    ///
+    /// Google does not say here what an absent quantity means. For the older
+    /// `purchases.products.get` it says that the quantity is then 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quantity: Option<i32>,
     /// Quantity that has not been refunded.

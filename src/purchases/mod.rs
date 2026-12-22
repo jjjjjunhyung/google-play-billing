@@ -5,11 +5,12 @@
 //! [`VoidedPurchasesListResponse`] when asked which purchases were voided.
 //! [`CancellationContext`] and [`RevocationContext`] are what it is told to
 //! end a subscription, [`DeferralContext`] to put off its renewal, and
-//! [`SchedulePlanTransitionRequest`] to move it to another plan. They need
-//! no network access: parse a response body with `serde_json`, or let the
-//! client of this crate fetch and parse it.
+//! [`SchedulePlanTransitionRequest`] to move it to another plan.
+//! [`SubscriptionPurchasesAcknowledgeRequest`] tells it whose a subscription
+//! is. They need no network access: parse a response body with `serde_json`,
+//! or let the client of this crate fetch and parse it.
 //!
-//! The types mirror revision `20261210` of the API. Each keeps the name of
+//! The types mirror revision `20261216` of the API. Each keeps the name of
 //! the schema it mirrors, so the Google reference applies to it directly.
 //!
 //! # Absent fields
@@ -38,8 +39,9 @@
 //! A purchase holds values that identify it or its buyer: the linked and
 //! expired purchase tokens, the account and profile IDs, and for a purchase
 //! made with Subscribe with Google the buyer's name and email address. A
-//! voided purchase holds its purchase token. The `Debug` output of either
-//! contains them, so keep it out of your logs.
+//! voided purchase holds its purchase token, and an acknowledgement the IDs
+//! it sends. The `Debug` output of each contains them, so keep it out of your
+//! logs.
 
 mod changes;
 mod common;
@@ -49,10 +51,11 @@ mod voided;
 
 pub use changes::{
     CancelPlanTransitionRequest, CancellationContext, CancellationType,
-    DeferSubscriptionPurchaseResponse, DeferralContext, DefiniteTransition, ItemExpiryTimeDetails,
-    RevocationContext, RevocationContextFullRefund, RevocationContextItemBasedRefund,
-    RevocationContextProratedRefund, SchedulePlanTransitionRequest, SchedulePlanTransitionResponse,
-    TentativeTransition,
+    DeferSubscriptionPurchaseResponse, DeferralContext, DefiniteTransition, ExternalAccountIds,
+    ItemExpiryTimeDetails, RevocationContext, RevocationContextFullRefund,
+    RevocationContextItemBasedRefund, RevocationContextProratedRefund,
+    SchedulePlanTransitionRequest, SchedulePlanTransitionResponse,
+    SubscriptionPurchasesAcknowledgeRequest, TentativeTransition,
 };
 pub use common::{AcknowledgementState, Money};
 pub use product::{

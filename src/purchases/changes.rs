@@ -9,6 +9,78 @@ use serde::{Deserialize, Serialize};
 use super::PlanTransitionDetails;
 use crate::serde_util::{is_default, string_enum};
 
+/// What Google Play is told with the acknowledgement of a subscription
+/// purchase: the body of `purchases.subscriptions.acknowledge`.
+///
+/// ```
+/// use google_play_billing::purchases::{
+///     ExternalAccountIds, SubscriptionPurchasesAcknowledgeRequest,
+/// };
+///
+/// let ids = ExternalAccountIds::new("obfuscated-account-id")
+///     .with_obfuscated_profile_id("obfuscated-profile-id");
+/// let request = SubscriptionPurchasesAcknowledgeRequest::new(ids);
+/// assert_eq!(request.developer_payload, None);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct SubscriptionPurchasesAcknowledgeRequest {
+    /// The IDs of the user the purchase belongs to. Google Play takes them
+    /// for a resubscription only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_account_ids: Option<ExternalAccountIds>,
+    /// A text to attach to the purchase. The resources this crate fetches do
+    /// not give it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_payload: Option<String>,
+}
+
+impl SubscriptionPurchasesAcknowledgeRequest {
+    /// An acknowledgement that names the user the purchase belongs to.
+    pub fn new(external_account_ids: ExternalAccountIds) -> Self {
+        Self {
+            external_account_ids: Some(external_account_ids),
+            developer_payload: None,
+        }
+    }
+}
+
+/// The IDs of a user of the app, as an acknowledgement sends them.
+///
+/// They are the ones the app gives to `setObfuscatedAccountId` and
+/// `setObfuscatedProfileId` when it starts a purchase. An ID has up to 64
+/// characters. Make it with a one-way hash or by encryption: Google blocks
+/// purchases whose IDs hold personal data, such as an email address in clear.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct ExternalAccountIds {
+    /// The obfuscated ID of the user's account in the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_account_id: Option<String>,
+    /// The obfuscated ID of the user's profile in the app, where an account
+    /// can have several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfuscated_profile_id: Option<String>,
+}
+
+impl ExternalAccountIds {
+    /// The obfuscated ID of an account, with no profile.
+    pub fn new(obfuscated_account_id: impl Into<String>) -> Self {
+        Self {
+            obfuscated_account_id: Some(obfuscated_account_id.into()),
+            obfuscated_profile_id: None,
+        }
+    }
+
+    /// Adds the obfuscated ID of the profile the purchase belongs to.
+    pub fn with_obfuscated_profile_id(mut self, obfuscated_profile_id: impl Into<String>) -> Self {
+        self.obfuscated_profile_id = Some(obfuscated_profile_id.into());
+        self
+    }
+}
+
 /// How a subscription purchase is cancelled: the body of
 /// `purchases.subscriptionsv2.cancel`.
 ///

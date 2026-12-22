@@ -1,0 +1,7 @@
+{
+  "developerPayload": "developerPayload-value",
+  "externalAccountIds": {
+    "obfuscatedAccountId": "obfuscatedAccountId-value",
+    "obfuscatedProfileId": "obfuscatedProfileId-value"
+  }
+}

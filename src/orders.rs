@@ -8,7 +8,7 @@
 //!
 //! The types need no network access: parse a response body with
 //! `serde_json`, or let the client of this crate fetch and parse it. They
-//! mirror revision `20261210` of the API, and each keeps the name of the
+//! mirror revision `20261216` of the API, and each keeps the name of the
 //! schema it mirrors. Fields that are absent, fields the crate does not know
 //! and times are handled as in [`purchases`](crate::purchases).
 //!

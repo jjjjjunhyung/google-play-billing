@@ -83,9 +83,9 @@ pub struct OneTimeProductNotification {
     /// What happened to the purchase.
     #[serde(default)]
     pub notification_type: OneTimeProductNotificationType,
-    /// Token of the purchase the notification is about.
+    /// Token of the purchase or the reward the notification is about.
     pub purchase_token: String,
-    /// Product ID of the purchased one-time product.
+    /// Product ID of the one-time product.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
 }
@@ -95,8 +95,16 @@ int_enum! {
     pub enum OneTimeProductNotificationType {
         /// The product was purchased.
         Purchased = 1 => "ONE_TIME_PRODUCT_PURCHASED",
-        /// The purchase was cancelled or revoked.
+        /// The purchase or the reward was cancelled or revoked.
         Canceled = 2 => "ONE_TIME_PRODUCT_CANCELED",
+        /// The user was given the product as a Play Games reward.
+        ///
+        /// Fetch it by its purchase token and give the product as for a
+        /// purchase, but do not count it as revenue. A reward has no order
+        /// ID, so tell one from another by the purchase token. Google Play
+        /// takes back a reward that is not acknowledged or consumed within
+        /// three days.
+        Rewarded = 3 => "ONE_TIME_PRODUCT_REWARDED",
     }
 }
 

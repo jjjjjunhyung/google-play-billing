@@ -287,25 +287,47 @@ impl ApiError {
         self.status_name.as_deref() == Some("ALREADY_EXISTS")
     }
 
-    /// Whether Google named the status `PERMISSION_DENIED`: the caller may
-    /// not do what it asked. With the Google Play Developer API, look at what
-    /// the Play Console lets the service account do: its access to the app,
-    /// and the permissions the method needs.
+    /// Whether the caller may not do what it asked: Google named the status
+    /// `PERMISSION_DENIED`, or gave the reason `userInsufficientPermission`,
+    /// which is how its reference lists the error for subscriptions. With the
+    /// Google Play Developer API, look at what the Play Console lets the
+    /// service account do: its access to the app, and the permissions the
+    /// method needs.
     ///
     /// A quota that ran out is `RESOURCE_EXHAUSTED` and credentials that
     /// Google cannot tie to a caller are `UNAUTHENTICATED`, which this does
-    /// not count. The name is the one the client keeps, as for
-    /// [`is_already_exists`](Self::is_already_exists), and an error the
-    /// Google Play Developer API gives without a name is not counted either:
-    /// look at [`status`](Self::status) and [`reason`](Self::reason) as well.
+    /// not count. The name and the reason are the ones the client keeps, as
+    /// for [`is_already_exists`](Self::is_already_exists), and an error the
+    /// Google Play Developer API gives without a name and with another reason
+    /// is not counted either: look at [`status`](Self::status) and
+    /// [`reason`](Self::reason) as well.
     pub fn is_permission_denied(&self) -> bool {
         self.status_name.as_deref() == Some("PERMISSION_DENIED")
+            || self.reason() == Some("userInsufficientPermission")
+    }
+
+    /// Whether Google turned the request down with `409 Conflict` and the
+    /// reason `concurrentUpdate`: something else was changing the purchase at
+    /// the same time.
+    ///
+    /// Google's reference lists this error for subscriptions. It says to send
+    /// the request again, waiting longer each time, and not to change one
+    /// purchase from several places at once. The other change can give the
+    /// purchase a new `etag`, so fetch the purchase again before you repeat a
+    /// request that carries one.
+    ///
+    /// Other conflicts are not counted, such as `ABORTED` or
+    /// [`ALREADY_EXISTS`](Self::is_already_exists). The reason is the one the
+    /// client keeps, as for [`is_already_exists`](Self::is_already_exists).
+    pub fn is_concurrent_update(&self) -> bool {
+        self.status == 409 && self.reason() == Some("concurrentUpdate")
     }
 
     /// Whether the same request may succeed later: the status is 429 Too Many
-    /// Requests or a server error (500, 502, 503 or 504).
+    /// Requests or a server error (500, 502, 503 or 504), or the request met
+    /// [another change](Self::is_concurrent_update) of the same purchase.
     pub fn is_retryable(&self) -> bool {
-        matches!(self.status, 429 | 500 | 502 | 503 | 504)
+        matches!(self.status, 429 | 500 | 502 | 503 | 504) || self.is_concurrent_update()
     }
 
     /// Reads the body of an error response, which may repeat what the request

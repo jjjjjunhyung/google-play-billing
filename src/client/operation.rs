@@ -81,7 +81,7 @@ const fn changing(id: &'static str, path_template: &'static str) -> Operation {
     }
 }
 
-/// The methods the client calls, as revision 20261210 of the discovery
+/// The methods the client calls, as revision 20261216 of the discovery
 /// document of the API names them.
 pub(crate) mod methods {
     use super::{Operation, changing, fetching};
