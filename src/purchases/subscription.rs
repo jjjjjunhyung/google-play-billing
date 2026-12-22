@@ -66,7 +66,8 @@ pub struct SubscriptionPurchaseV2 {
     pub etag: Option<String>,
     /// Details of a purchase made outside the app. Present only for an
     /// unacknowledged resubscription made in the Play subscriptions center
-    /// after the previous subscription expired.
+    /// after the previous subscription expired. The acknowledgement can name
+    /// its user, with [`ExternalAccountIds`](super::ExternalAccountIds).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_of_app_purchase_context: Option<OutOfAppPurchaseContext>,
 }

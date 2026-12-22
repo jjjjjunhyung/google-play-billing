@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-22
+
+### Added
+
+- `Subscriptions::acknowledge_with` acknowledges a subscription and tells
+  Google Play the obfuscated IDs of the user it belongs to, which Google Play
+  takes for a resubscription made in the Play Store. Its request is
+  `SubscriptionPurchasesAcknowledgeRequest`, with `ExternalAccountIds`.
+- `OneTimeProductNotificationType::Rewarded`: the user was given a one-time
+  product as a Play Games reward. The code, 3, parsed to `Unknown` before.
+- `ApiError::is_concurrent_update` tells that something else was changing the
+  purchase at the same time.
+
+### Changed
+
+- `ApiError::is_retryable` counts a concurrent update too: Google says to send
+  such a request again. Other conflicts are still not counted.
+- `ApiError::is_permission_denied` also counts the reason
+  `userInsufficientPermission`, which Google's reference lists for
+  subscriptions.
+- The types and requests are held to revision 20261216 of the API, which
+  changes nothing in them, and the notification codes to Google's reference of
+  the notifications.
+- The example of retrying a call waits before every new attempt, also when no
+  connection could be made. Where Google names no wait, a part of it is left
+  to chance.
+- The documentation says that a purchase still reads as purchased once it is
+  consumed, that a purchase can be of several units of a product, which
+  purchases have no order, and that the `gcp-auth` feature gets access tokens
+  without a proxy, unless the `gcloud` tool gets them.
+
 ## [0.2.11] - 2026-12-22
 
 ### Changed
@@ -292,7 +323,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.12...HEAD
+[0.2.12]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...v0.2.9

@@ -37,9 +37,54 @@ const STATUS_NAMES: &[&str] = &[
     "DATA_LOSS",
 ];
 
+/// The reasons Google gives for an error that say something about a run. A
+/// reason that is not one of these is not printed.
+const REASONS: &[&str] = &[
+    "accessNotConfigured",
+    "applicationNotFound",
+    "authError",
+    "backendError",
+    "badRequest",
+    "concurrentUpdate",
+    "developerDoesNotOwnApplication",
+    "forbidden",
+    "insufficientPermissions",
+    "internalError",
+    "invalid",
+    "invalidPurchaseState",
+    "invalidValue",
+    "notFound",
+    "permissionDenied",
+    "prepaidSubscriptionNotSupported",
+    "productNotOwnedByUser",
+    "projectNotLinked",
+    "purchaseTokenDoesNotMatchPackageName",
+    "purchaseTokenDoesNotMatchProductId",
+    "purchaseTokenDoesNotMatchSubscriptionId",
+    "purchaseTokenMismatch",
+    "purchaseTokenNoLongerValid",
+    "purchaseTokenNotFound",
+    "quotaExceeded",
+    "rateLimitExceeded",
+    "required",
+    "subscriptionExpired",
+    "subscriptionInvalidArgument",
+    "subscriptionNoLongerAvailable",
+    "subscriptionPurchaseNoLongerAvailable",
+    "unauthorized",
+    "unsupportedIabType",
+    "userInsufficientPermission",
+    "userRateLimitExceeded",
+];
+
 /// Google's name for an error status, if `name` is one.
 pub fn status_name(name: &str) -> Option<&'static str> {
     STATUS_NAMES.iter().copied().find(|known| *known == name)
+}
+
+/// A reason Google gives for an error, if `reason` is one that is printed.
+pub fn reason_name(reason: &str) -> Option<&'static str> {
+    REASONS.iter().copied().find(|known| *known == reason)
 }
 
 /// Why a request of the checker's own gave no body.
@@ -54,7 +99,8 @@ pub enum Failure {
     Transport,
     /// The request took too long.
     TimedOut,
-    /// Google answered with an error status, and maybe its name for it.
+    /// Google answered with an error status, and maybe its name for it or,
+    /// without a name, the reason.
     Status(u16, Option<&'static str>),
     /// The answer was not JSON.
     NotJson,
@@ -272,10 +318,15 @@ fn failure(error: reqwest::Error) -> Failure {
     }
 }
 
-/// Google's name for the status of an error response, such as `NOT_FOUND`.
+/// Google's name for the status of an error response, such as `NOT_FOUND`. The
+/// Google Play Developer API gives some errors no name. What it says of those
+/// is the reason, such as `userInsufficientPermission`.
 fn status_of(body: &[u8]) -> Option<&'static str> {
     let body: Value = serde_json::from_slice(body).ok()?;
-    status_name(body.get("error")?.get("status")?.as_str()?)
+    let error = body.get("error")?;
+    let name = error.get("status").and_then(Value::as_str);
+    name.and_then(status_name)
+        .or_else(|| reason_name(error.pointer("/errors/0/reason")?.as_str()?))
 }
 
 fn base(text: &str, setting: &str) -> Result<Url, String> {
@@ -346,5 +397,22 @@ mod tests {
             "HTTP 404 NOT_FOUND"
         );
         assert_eq!(Failure::Status(500, None).to_string(), "HTTP 500");
+    }
+
+    #[test]
+    fn reads_the_reason_of_an_error_without_a_name_only_if_it_is_one_of_googles() {
+        let refused = |reason: &str| {
+            let entry = json!({"domain": "androidpublisher", "reason": reason});
+            json!({"error": {"code": 403, "message": "token abc", "errors": [entry]}}).to_string()
+        };
+
+        let known = refused("userInsufficientPermission");
+        let other = refused("see token abc");
+
+        assert_eq!(
+            status_of(known.as_bytes()),
+            Some("userInsufficientPermission")
+        );
+        assert_eq!(status_of(other.as_bytes()), None);
     }
 }

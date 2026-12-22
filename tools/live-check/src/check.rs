@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use crate::config::{Action, Config, Credentials, Mode, Target};
-use crate::google::{Failure, LONGEST_LEASE, Raw, Received, status_name};
+use crate::google::{Failure, LONGEST_LEASE, Raw, Received, reason_name, status_name};
 use crate::report::{NOTIFICATION, Report, is_known_constant, place};
 use crate::shape::member;
 
@@ -41,37 +41,6 @@ const BATCH: usize = 1000;
 const DEAD_LETTER: &str = "Pub/Sub: the subscription has a dead-letter policy, under which reading the same messages run after run uses up their deliveries, so the run does not read it. Give the checker a pull subscription of its own without such a policy";
 /// A day, which is by how much `act defer` defers.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// The reasons Google gives for an error that say something about a run. A
-/// reason that is not one of these is not printed.
-const REASONS: &[&str] = &[
-    "accessNotConfigured",
-    "applicationNotFound",
-    "authError",
-    "backendError",
-    "badRequest",
-    "developerDoesNotOwnApplication",
-    "forbidden",
-    "insufficientPermissions",
-    "internalError",
-    "invalid",
-    "invalidValue",
-    "notFound",
-    "permissionDenied",
-    "productNotOwnedByUser",
-    "projectNotLinked",
-    "purchaseTokenDoesNotMatchPackageName",
-    "purchaseTokenDoesNotMatchProductId",
-    "purchaseTokenDoesNotMatchSubscriptionId",
-    "purchaseTokenNoLongerValid",
-    "purchaseTokenNotFound",
-    "quotaExceeded",
-    "rateLimitExceeded",
-    "required",
-    "subscriptionPurchaseNoLongerAvailable",
-    "unauthorized",
-    "userRateLimitExceeded",
-];
 
 /// Runs the checker and returns what it found. The error is a setting that
 /// kept the run from starting.
@@ -1347,9 +1316,7 @@ fn describe(refusal: &Refusal) -> String {
         Refusal::Client(client::Error::Api(api)) => {
             let mut text = format!("HTTP {}", api.status);
             let name = api.status_name.as_deref().and_then(status_name);
-            let reason = api
-                .reason()
-                .and_then(|reason| REASONS.iter().copied().find(|known| *known == reason));
+            let reason = api.reason().and_then(reason_name);
             for part in [name, reason].into_iter().flatten() {
                 text.push(' ');
                 text.push_str(part);

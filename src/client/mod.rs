@@ -41,6 +41,13 @@
 //! environment instead. Both come with the `gcp-auth` feature.
 //! [`ClientBuilder::token_source`] takes any other source of access tokens.
 //!
+//! `gcp_auth` asks for the tokens with an HTTP client of its own, which does
+//! not use a proxy: neither one that the environment names, such as in
+//! `HTTPS_PROXY`, nor one set on a [`Transport`]. Only the `gcloud` tool, the
+//! last thing `ClientBuilder::application_default_credentials` tries, has
+//! proxy settings, its own. Where only a proxy reaches Google, get the tokens
+//! your own way and pass a [`TokenSource`].
+//!
 //! An error that [`ApiError::is_permission_denied`] tells means the Play
 //! Console does not let the account do what it asked: give it access to the
 //! app, and the permissions the method needs.
@@ -93,6 +100,7 @@
 //! Google's wait is known:
 //!
 //! ```no_run
+//! use std::hash::{BuildHasher, RandomState};
 //! use std::time::Duration;
 //!
 //! use google_play_billing::client::{Client, Error};
@@ -106,28 +114,40 @@
 //!             .subscriptions()
 //!             .get(purchase_token)
 //!             .await;
-//!         match answer {
-//!             Err(Error::Api(error)) if error.is_retryable() && attempt < 3 => {
-//!                 // Google's wait if it named one. The number comes from the
-//!                 // server, so it is capped.
-//!                 let wait = error
-//!                     .retry_after
-//!                     .unwrap_or(Duration::from_millis(200 << attempt))
-//!                     .min(Duration::from_secs(30));
-//!                 tokio::time::sleep(wait).await;
-//!             }
+//!         let wait = match &answer {
+//!             // Google's wait if it named one. The number comes from the
+//!             // server, so it is capped.
+//!             Err(Error::Api(error)) if error.is_retryable() => error
+//!                 .retry_after
+//!                 .map(|wait| wait.min(Duration::from_secs(30))),
 //!             // Not sent at all.
-//!             Err(error) if error.is_connect() && attempt < 3 => {}
-//!             answer => return answer,
+//!             Err(error) if error.is_connect() => None,
+//!             _ => return answer,
+//!         };
+//!         if attempt == 3 {
+//!             return answer;
 //!         }
+//!         tokio::time::sleep(wait.unwrap_or_else(|| backoff(attempt))).await;
 //!         attempt += 1;
 //!     }
+//! }
+//!
+//! /// Up to 200 ms, then up to twice as long each time. Up to half of it is
+//! /// left to chance, so that requests that failed together do not all come
+//! /// back at once.
+//! fn backoff(attempt: u32) -> Duration {
+//!     let longest = 200 << attempt;
+//!     // A random number from the standard library.
+//!     let chance = RandomState::new().hash_one(attempt) % (longest / 2);
+//!     Duration::from_millis(longest - chance)
 //! }
 //! ```
 //!
 //! Only the methods that fetch should be retried like this whatever went
 //! wrong. A method that changes something may have been carried out by a
-//! request that failed, unless [`Error::is_connect`] says it was not sent.
+//! request that failed, unless [`Error::is_connect`] says it was not sent, or
+//! [`ApiError::is_concurrent_update`] that Google turned it down for another
+//! change of the purchase under way.
 //!
 //! Redirects are not followed, so that the purchase token in the request
 //! path is not passed on to another server. A redirect comes back as an
@@ -219,7 +239,8 @@ use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
     CancelPlanTransitionRequest, CancellationContext, DeferSubscriptionPurchaseResponse,
     DeferralContext, ProductPurchaseV2, RevocationContext, SchedulePlanTransitionRequest,
-    SchedulePlanTransitionResponse, SubscriptionPurchaseV2, VoidedPurchasesListResponse,
+    SchedulePlanTransitionResponse, SubscriptionPurchaseV2,
+    SubscriptionPurchasesAcknowledgeRequest, VoidedPurchasesListResponse,
 };
 
 const DEFAULT_BASE_URL: &str = "https://androidpublisher.googleapis.com/";
@@ -890,7 +911,9 @@ impl<'a> Subscriptions<'a> {
     /// Acknowledge a purchase once it is recorded for the user it belongs
     /// to: see
     /// [`needs_acknowledgement`](SubscriptionPurchaseV2::needs_acknowledgement).
-    /// Renewals need no acknowledgement.
+    /// Renewals need no acknowledgement. For a resubscription made in the
+    /// Play Store, [`acknowledge_with`](Self::acknowledge_with) can tell
+    /// Google Play whose it is.
     ///
     /// `subscription_id` is the product ID of the subscription, as found in
     /// the line items of the purchase. Google's reference says that since
@@ -913,8 +936,70 @@ impl<'a> Subscriptions<'a> {
         subscription_id: &str,
         purchase_token: &str,
     ) -> Result<(), Error> {
+        let request = SubscriptionPurchasesAcknowledgeRequest::default();
+        self.acknowledge_with(subscription_id, purchase_token, &request)
+            .await
+    }
+
+    /// Acknowledges a subscription purchase and tells Google Play whose it is
+    /// (`purchases.subscriptions.acknowledge`).
+    ///
+    /// This is for a resubscription made in the Play Store after the
+    /// subscription expired. It starts outside the app, so the app attaches
+    /// no IDs to it. Once you have found its user, you can send their IDs
+    /// with the acknowledgement. Google's guide calls that optional:
+    /// [`acknowledge`](Self::acknowledge) does without.
+    ///
+    /// Google Play takes the IDs for a resubscription only. One that is still
+    /// to be acknowledged has an
+    /// [`out_of_app_purchase_context`](SubscriptionPurchaseV2::out_of_app_purchase_context):
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::{
+    ///     ExternalAccountIds, SubscriptionPurchaseV2, SubscriptionPurchasesAcknowledgeRequest,
+    /// };
+    ///
+    /// /// Acknowledges a purchase that is stored for the user whose app calls
+    /// /// `setObfuscatedAccountId` with `account_id`.
+    /// async fn acknowledge(
+    ///     client: &Client,
+    ///     purchase: &SubscriptionPurchaseV2,
+    ///     subscription_id: &str,
+    ///     purchase_token: &str,
+    ///     account_id: &str,
+    /// ) -> Result<(), Error> {
+    ///     if !purchase.needs_acknowledgement() {
+    ///         return Ok(());
+    ///     }
+    ///     let subscriptions = client.app("com.example.app").subscriptions();
+    ///     if purchase.out_of_app_purchase_context.is_none() {
+    ///         return subscriptions
+    ///             .acknowledge(subscription_id, purchase_token)
+    ///             .await;
+    ///     }
+    ///     let ids = ExternalAccountIds::new(account_id);
+    ///     let request = SubscriptionPurchasesAcknowledgeRequest::new(ids);
+    ///     subscriptions
+    ///         .acknowledge_with(subscription_id, purchase_token, &request)
+    ///         .await
+    /// }
+    /// ```
+    ///
+    /// `subscription_id` is what it is for [`acknowledge`](Self::acknowledge).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`acknowledge`](Self::acknowledge).
+    pub async fn acknowledge_with(
+        self,
+        subscription_id: &str,
+        purchase_token: &str,
+        request: &SubscriptionPurchasesAcknowledgeRequest,
+    ) -> Result<(), Error> {
         Argument::SubscriptionId.check(subscription_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
+        let body = json_body(request)?;
         let action = format!("{purchase_token}:acknowledge");
         let url = self.app.url(&[
             "purchases",
@@ -927,7 +1012,7 @@ impl<'a> Subscriptions<'a> {
             .post(
                 methods::SUBSCRIPTIONS_ACKNOWLEDGE,
                 url,
-                Some(EMPTY_OBJECT.to_owned()),
+                Some(body),
                 Secret::PurchaseToken(purchase_token),
             )
             .await

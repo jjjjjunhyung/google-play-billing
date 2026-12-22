@@ -23,8 +23,8 @@ use google_play_billing::purchases::{
     FopType, Money, OriginalOfferPhaseType, PriceChangeMode, PriceChangeState,
     PriceStepUpConsentState, ProductPurchaseV2, PurchaseState, ReplacementMode, RevocationContext,
     SchedulePlanTransitionRequest, SchedulePlanTransitionResponse, SubscriptionPurchaseV2,
-    SubscriptionState, TransitionState, VoidedPurchase, VoidedPurchasesListResponse, VoidedReason,
-    VoidedSource,
+    SubscriptionPurchasesAcknowledgeRequest, SubscriptionState, TransitionState, VoidedPurchase,
+    VoidedPurchasesListResponse, VoidedReason, VoidedSource,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -125,6 +125,25 @@ fn models_every_field_of_voided_purchases_list_response() {
 #[test]
 fn models_every_field_of_order() {
     assert_models_every_field_of::<Order>(full_order());
+}
+
+#[test]
+fn models_every_field_of_the_acknowledgement_of_a_subscription() {
+    assert_models_every_field::<SubscriptionPurchasesAcknowledgeRequest>(include_str!(
+        "fixtures/subscription_purchases_acknowledge_request.full.json"
+    ));
+}
+
+/// `Products::acknowledge` sends an empty object, which leaves out the
+/// payload. This tells when Google adds something else to leave out.
+#[test]
+fn acknowledgement_of_a_product_has_nothing_but_a_payload_to_send() {
+    let request: BTreeMap<String, Value> = serde_json::from_str(include_str!(
+        "fixtures/product_purchases_acknowledge_request.full.json"
+    ))
+    .unwrap();
+
+    assert_eq!(request.keys().collect::<Vec<_>>(), ["developerPayload"]);
 }
 
 #[test]

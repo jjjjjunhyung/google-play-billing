@@ -80,12 +80,16 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
 
 - **Trust the purchase, not the app.** It names the product, and the user's
   account if the app attached its ID.
-- **Give a product once** for each purchase token.
+- **Give a product once** for each purchase token, and as many of it as the
+  `quantity` of its line item says. A consumed purchase still reads as
+  purchased, so record the token with what you gave.
 - **Then consume or acknowledge the purchase** within three days, or Google
   Play refunds it. For a prepaid plan shorter than a week, the limit is half its
   duration.
 - **A subscription can hold several products**, with add-ons or a change of plan
   under way: `items_granting_access_at` tells which of them the user has now.
+- **A test purchase costs nothing.** It has a `test_purchase_context`, or a
+  `test_purchase` if it is a subscription.
 
 ## Real-time developer notifications
 
@@ -182,7 +186,7 @@ next:
 ## Status
 
 - The types and requests are checked against Google's description of the Google
-  Play Developer API.
+  Play Developer API, and the notification codes against its RTDN reference.
 - `PushVerifier` has checked a real token that Google signed for a service
   account.
 - Code that builds against 0.2.0 builds against every later 0.2 release: they

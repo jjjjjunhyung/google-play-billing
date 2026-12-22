@@ -1,6 +1,7 @@
 //! Parsing of real-time developer notifications, checked against the samples
 //! in Google's RTDN reference and Pub/Sub push documentation.
 
+use std::collections::BTreeMap;
 use std::error::Error as _;
 
 use base64::Engine as _;
@@ -102,6 +103,31 @@ fn parses_one_time_product_notification() {
     assert_eq!(product.purchase_token, "PURCHASE_TOKEN");
     assert_eq!(product.sku.as_deref(), Some("my.sku"));
     assert_eq!(notification.purchase_token(), Some("PURCHASE_TOKEN"));
+}
+
+#[test]
+fn parses_the_notification_of_a_reward() {
+    let notification = parse(
+        r#"{
+          "version": "1.0",
+          "packageName": "com.some.thing",
+          "eventTimeMillis": "1503349566168",
+          "oneTimeProductNotification": {
+            "version": "1.0",
+            "notificationType": 3,
+            "purchaseToken": "PURCHASE_TOKEN",
+            "sku": "my.sku"
+          }
+        }"#,
+    );
+
+    let Notification::OneTimeProduct(product) = &notification.payload else {
+        panic!("expected a one-time product notification: {notification:?}");
+    };
+    assert_eq!(
+        product.notification_type,
+        OneTimeProductNotificationType::Rewarded
+    );
 }
 
 #[test]
@@ -364,6 +390,43 @@ fn keeps_an_unknown_notification_kind_as_it_was_written() {
         unknown.members().get("newNotification"),
         Some(&json!({ "$serde_json::private::RawValue": "null" }))
     );
+}
+
+/// The discovery document says nothing about the notifications, so the codes
+/// are held against Google's reference of them: each type names the same ones,
+/// no more and no fewer.
+#[test]
+fn names_the_codes_of_googles_reference() {
+    type NameOf = fn(i32) -> Option<&'static str>;
+    // What the names of the codes of each type begin with.
+    let types: [(&str, NameOf); 5] = [
+        ("SUBSCRIPTION_", |code| {
+            SubscriptionNotificationType::from(code).name()
+        }),
+        ("ONE_TIME_PRODUCT_", |code| {
+            OneTimeProductNotificationType::from(code).name()
+        }),
+        ("PRODUCT_TYPE_", |code| VoidedProductType::from(code).name()),
+        ("REFUND_TYPE_", |code| VoidedRefundType::from(code).name()),
+        ("CHARGEBACK", |code| RefundReason::from(code).name()),
+    ];
+    let mut documented: BTreeMap<&str, i32> =
+        serde_json::from_str(include_str!("fixtures/rtdn_codes.json")).unwrap();
+
+    for (beginning, name_of) in types {
+        let named: BTreeMap<&str, i32> = (0..100)
+            .filter_map(|code| Some((name_of(code)?, code)))
+            .collect();
+        let of_type: BTreeMap<&str, i32> = documented
+            .iter()
+            .filter(|(name, _)| name.starts_with(beginning))
+            .map(|(name, code)| (*name, *code))
+            .collect();
+        assert_eq!(named, of_type);
+        documented.retain(|name, _| !name.starts_with(beginning));
+    }
+
+    assert!(documented.is_empty(), "of no type: {documented:?}");
 }
 
 #[test]

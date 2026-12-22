@@ -23,6 +23,10 @@ pub type TransportFuture<'a> =
 /// requests, or to canned responses in tests. Give the transport to
 /// [`ClientBuilder::transport`](super::ClientBuilder::transport).
 ///
+/// The client does not ask for access tokens through the transport: a
+/// [`TokenSource`](super::TokenSource) gets them its own way. Behind a proxy
+/// that matters: see [Credentials](crate::client#credentials).
+///
 /// The client hands over a whole request: method, URL, headers and body. It
 /// has set the `authorization` header with the access token and the
 /// `user-agent` header, the `content-type` of a request with a body, and a
@@ -324,7 +328,9 @@ mod reqwest_transport {
         }
 
         /// Makes the transport from a `reqwest` client builder set up the way
-        /// you need: a proxy, the pool of connections, TLS.
+        /// you need: a proxy, the pool of connections, TLS. The `gcp-auth`
+        /// feature does not ask for access tokens through that proxy: see
+        /// [Credentials](crate::client#credentials).
         ///
         /// Whatever the builder says, the transport
         ///
