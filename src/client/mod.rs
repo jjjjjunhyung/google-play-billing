@@ -34,6 +34,17 @@
 //! # async fn record(_: &SubscriptionPurchaseV2) -> Result<(), Error> { Ok(()) }
 //! ```
 //!
+//! # Credentials
+//!
+//! `ClientBuilder::service_account_file` takes the key of a service account,
+//! and `ClientBuilder::application_default_credentials` picks up the
+//! environment instead. Both come with the `gcp-auth` feature.
+//! [`ClientBuilder::token_source`] takes any other source of access tokens.
+//!
+//! An error that [`ApiError::is_permission_denied`] tells means the Play
+//! Console does not let the account do what it asked: give it access to the
+//! app, and the permissions the method needs.
+//!
 //! # Answers as Google sent them
 //!
 //! A method that answers with a resource, such as
@@ -77,6 +88,46 @@
 //! way. A request that fails without an answer, as one that times out does,
 //! may have been carried out all the same: fetch the purchase or the order
 //! to find out.
+//!
+//! Retry around the call, so that each attempt gets the whole time limit and
+//! Google's wait is known:
+//!
+//! ```no_run
+//! use std::time::Duration;
+//!
+//! use google_play_billing::client::{Client, Error};
+//! use google_play_billing::purchases::SubscriptionPurchaseV2;
+//!
+//! async fn fetch(client: &Client, purchase_token: &str) -> Result<SubscriptionPurchaseV2, Error> {
+//!     let mut attempt = 0;
+//!     loop {
+//!         let answer = client
+//!             .app("com.example.app")
+//!             .subscriptions()
+//!             .get(purchase_token)
+//!             .await;
+//!         match answer {
+//!             Err(Error::Api(error)) if error.is_retryable() && attempt < 3 => {
+//!                 // Google's wait if it named one. The number comes from the
+//!                 // server, so it is capped.
+//!                 let wait = error
+//!                     .retry_after
+//!                     .unwrap_or(Duration::from_millis(200 << attempt))
+//!                     .min(Duration::from_secs(30));
+//!                 tokio::time::sleep(wait).await;
+//!             }
+//!             // Not sent at all.
+//!             Err(error) if error.is_connect() && attempt < 3 => {}
+//!             answer => return answer,
+//!         }
+//!         attempt += 1;
+//!     }
+//! }
+//! ```
+//!
+//! Only the methods that fetch should be retried like this whatever went
+//! wrong. A method that changes something may have been carried out by a
+//! request that failed, unless [`Error::is_connect`] says it was not sent.
 //!
 //! Redirects are not followed, so that the purchase token in the request
 //! path is not passed on to another server. A redirect comes back as an
@@ -885,10 +936,11 @@ impl<'a> Subscriptions<'a> {
     /// Cancels a subscription purchase
     /// (`purchases.subscriptionsv2.cancel`).
     ///
-    /// A cancellation stops the payments to come. It refunds nothing and
-    /// takes nothing back: the user keeps the subscription until it expires.
+    /// A cancellation stops the next renewal. It refunds nothing and takes
+    /// nothing back: the user keeps the subscription until it expires.
     /// `context` says who asked for it, which decides whether the user can
-    /// restore the subscription: see [`CancellationType`](crate::purchases::CancellationType).
+    /// restore the subscription, and whether the commitment of an installment
+    /// plan is still charged: see [`CancellationType`](crate::purchases::CancellationType).
     ///
     /// # Errors
     ///
@@ -928,6 +980,20 @@ impl<'a> Subscriptions<'a> {
     /// What is revoked ends at once, and the user is refunded the way
     /// `context` says: in full, for the time that was left, or for one item
     /// of a subscription with add-ons. See [`RevocationContext`].
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::RevocationContext;
+    ///
+    /// /// Ends the subscription now and refunds the time that was left.
+    /// async fn end_subscription(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .revoke(purchase_token, &RevocationContext::prorated_refund())
+    ///         .await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1475,6 +1541,14 @@ impl<'a> Orders<'a> {
     /// [`refund_and_revoke`](Self::refund_and_revoke). Google Play does not
     /// refund an order that is more than three years old.
     ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// async fn refund_order(client: &Client, order_id: &str) -> Result<(), Error> {
+    ///     client.app("com.example.app").orders().refund(order_id).await
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidArgument`] before anything is sent, for a package name
@@ -1515,6 +1589,32 @@ impl<'a> Orders<'a> {
     /// names the order and carries the token the request has to hold, and
     /// expects the answer within 24 hours. It keeps the first answer to a
     /// notification: a later one is accepted and ignored.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::orders::{OrdersReviewRefundRequest, RefundPreference};
+    /// use google_play_billing::rtdn::PendingRefundReviewNotification;
+    ///
+    /// async fn answer_a_refund_review(
+    ///     client: &Client,
+    ///     review: &PendingRefundReviewNotification,
+    /// ) -> Result<(), Error> {
+    ///     let Some(order_id) = review.order_id.as_deref() else {
+    ///         return Ok(());
+    ///     };
+    ///     // Say what your records show: here, that the user used up the purchase.
+    ///     let request = OrdersReviewRefundRequest::new(
+    ///         review.pending_refund_token.as_str(),
+    ///         RefundPreference::Decline,
+    ///     )
+    ///     .with_consumption_percentage_milliunits(100_000);
+    ///     client
+    ///         .app("com.example.app")
+    ///         .orders()
+    ///         .review_refund(order_id, &request)
+    ///         .await
+    /// }
+    /// ```
     ///
     /// The refund token is kept out of the errors of this method like a
     /// purchase token, also where Google Play quotes the body of the
@@ -1575,6 +1675,41 @@ impl<'a> Orders<'a> {
 ///
 /// See the [`external_transactions`](crate::external_transactions) module
 /// for what to report and when.
+///
+/// ```no_run
+/// use google_play_billing::Timestamp;
+/// use google_play_billing::client::{Client, Error};
+/// use google_play_billing::external_transactions::{
+///     ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress, Price,
+///     RecurringExternalTransaction, RefundExternalTransactionRequest,
+/// };
+///
+/// async fn report(client: &Client, token: &str, paid: Timestamp) -> Result<(), Error> {
+///     let transactions = client.app("com.example.app").external_transactions();
+///     let payment = |recurring| {
+///         ExternalTransaction::recurring(
+///             recurring,
+///             paid,
+///             Price::new(12_634_000_000, "KRW"), // before tax
+///             Price::new(1_263_000_000, "KRW"),  // tax
+///             ExternalTransactionAddress::new("KR"),
+///         )
+///     };
+///
+///     // The first payment of a subscription, under an ID of your own.
+///     let first = RecurringExternalTransaction::first(token, ExternalSubscriptionType::Recurring);
+///     transactions.create("order-1001", &payment(first)).await?;
+///
+///     // A renewal names the first payment.
+///     let renewal = RecurringExternalTransaction::later("order-1001", ExternalSubscriptionType::Recurring);
+///     transactions.create("order-1002", &payment(renewal)).await?;
+///
+///     // A refund names the payment it refunds.
+///     let refund = RefundExternalTransactionRequest::full(Timestamp::now());
+///     transactions.refund("order-1002", &refund).await?;
+///     Ok(())
+/// }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct ExternalTransactions<'a> {
     app: App<'a>,
@@ -1600,6 +1735,54 @@ impl<'a> ExternalTransactions<'a> {
     /// transaction and compare it with yours. [`get`](Self::get) also hands
     /// back what Google Play recorded, such as the state of the transaction
     /// and whether it was a test purchase.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Error, ExternalTransactions};
+    /// use google_play_billing::external_transactions::ExternalTransaction;
+    ///
+    /// /// What became of a report.
+    /// enum Report {
+    ///     /// Google Play took it.
+    ///     Taken,
+    ///     /// Google Play holds a transaction under the ID, which an earlier attempt
+    ///     /// may have reported. Compare it with yours.
+    ///     Held(ExternalTransaction),
+    /// }
+    ///
+    /// /// Reports a transaction. After an error it may not be known whether Google
+    /// /// Play has the transaction, so call this again later with the same ID, once
+    /// /// the cause is gone. `Error::InvalidArgument` comes before anything is sent:
+    /// /// fix the input it names, such as the ID or the transaction.
+    /// async fn report_once(
+    ///     transactions: ExternalTransactions<'_>,
+    ///     id: &str,
+    ///     transaction: &ExternalTransaction,
+    /// ) -> Result<Report, Error> {
+    ///     let error = match transactions.create(id, transaction).await {
+    ///         Ok(()) => return Ok(Report::Taken),
+    ///         Err(error) => error,
+    ///     };
+    ///     let taken = error.as_api_error().is_some_and(|api| api.is_already_exists());
+    ///     let unanswered = matches!(error, Error::Transport(_)) && !error.is_connect();
+    ///     if !taken && !unanswered {
+    ///         return Err(error);
+    ///     }
+    ///     match transactions.get(id).await {
+    ///         Ok(held) => Ok(Report::Held(held)),
+    ///         Err(lookup) if lookup.as_api_error().is_some_and(|api| api.is_not_found()) => {
+    ///             Err(error)
+    ///         }
+    ///         Err(lookup) => Err(lookup),
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Compare the time of the transaction, its amounts and, for a recurring
+    /// one, the ID of the first transaction of the series: the first payment
+    /// of a subscription and a renewal can share the rest. A member that the
+    /// transaction Google Play holds leaves out tells nothing either way.
+    /// Report a transaction under an ID of its own only once you know the ID
+    /// holds another one.
     ///
     /// # Errors
     ///

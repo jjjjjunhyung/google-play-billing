@@ -1,16 +1,16 @@
 [package]
 name = "google-play-billing"
-version = "0.2.10"
+version = "0.2.11"
 edition = "2024"
 rust-version = "1.85"
-description = "Server-side library for Google Play Billing: verify Android in-app purchases and subscriptions, and parse real-time developer notifications (RTDN)"
+description = "Server-side library for Google Play Billing: verify Android in-app purchases (IAP) and subscriptions, validate receipts, and parse real-time developer notifications (RTDN)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jjjjjunhyung/google-play-billing"
 documentation = "https://docs.rs/google-play-billing"
 readme = "README.md"
 keywords = ["android-iap", "android-subscription", "in-app-purchase", "purchase-validation", "receipt-validation"]
 categories = ["api-bindings", "finance", "web-programming"]
-exclude = [".github/", "tools/"]
+exclude = [".github/", "assets/", "tools/"]
 
 [features]
 default = ["reqwest", "gcp-auth"]

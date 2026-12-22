@@ -3,9 +3,9 @@
 //! It checks the token Pub/Sub sends with each push, parses the
 //! notification and fetches the purchase it names. It only reads: recording
 //! the purchase for its user and acknowledging it take a store of your own,
-//! and the README shows the order of those steps. Run it with the settings of
-//! the push subscription and the key of a service account that can call the
-//! Google Play Developer API:
+//! and the documentation of the `rtdn` module shows the order of those steps.
+//! Run it with the settings of the push subscription and the key of a service
+//! account that can call the Google Play Developer API:
 //!
 //! ```text
 //! PUSH_AUDIENCE=https://example.com/rtdn \

@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="512" viewBox="0 0 920 512" role="img" aria-labelledby="t d">
+<title id="t">Where google-play-billing fits</title>
+<desc id="d">An Android app sends a purchase token to a backend. The client module of google-play-billing looks the purchase up in the Google Play Developer API, and the purchases module tells whether it is paid for and gives access. The code of the backend stores the purchase, gives the product and acknowledges the purchase. When the purchase changes later, Google Play sends a push through Cloud Pub/Sub. The rtdn module checks and reads it, and the purchase is looked up again.</desc>
+<style>
+text{font:13.5px -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;fill:#59636e}
+.zone{font-size:11.5px;font-weight:600;letter-spacing:.09em}.h{font-size:15px;font-weight:600;fill:#1f2328}
+.name,.mod,.code{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}
+.name{font-size:17.5px;font-weight:700;fill:#1f2328}.mod{font-size:14.5px;font-weight:700;fill:#1f2328}.code{font-size:12px;fill:#3b4351}
+.num{font-size:12px;font-weight:700;fill:#fff}.buy{font-weight:600;fill:#fff}.ok{fill:#1a7f37}.tag{font-size:12px}
+.bg0{stop-color:#fff}.bg1{stop-color:#f6f7fb}.frame{fill:none;stroke:#e0e4ec}.dot{fill:#aeb6c4}.halo{opacity:.28}
+.backend{fill:#fff;fill-opacity:.55;stroke:#bcc4d1;stroke-dasharray:4 5}.crate{fill:#fff;stroke:url(#edge);stroke-width:2}
+.card{fill:#fff;stroke:#dce1ea}.in{fill:#f7f8fc;stroke:#e4e8f0}.chip{fill:#fff;stroke:#dce1ea}.bar{fill:#e6e9f1}
+.phone{fill:#fff;stroke:#bcc4d1;stroke-width:1.5}.screen{fill:#f7f8fc}
+.ia{fill:#fff0e6}.ib{fill:#efebff}.ig{fill:#e2f5e7}.sa,.ha{stroke:#d9480f}.sb,.hb{stroke:#5f3dc4}.sg{stroke:#1a7f37}.na,.ta{fill:#d9480f}.tb{fill:#5f3dc4}.lead{font-weight:600;fill:#1f2328}
+.icon{fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.line{fill:none;stroke-width:1.6;stroke-linecap:round}.la{stroke:#f0935f}.lb{stroke:#9a86e6}
+.pulse{fill:none;stroke-width:3;stroke-linecap:round;stroke-dasharray:8 92;stroke-dashoffset:108;opacity:0;animation:run 4.8s cubic-bezier(.45,.05,.35,1) infinite}.pa{stroke:#ff6b1a}.pb{stroke:#7048e8}
+@keyframes run{0%{stroke-dashoffset:108;opacity:0}6%,32%{opacity:1}40%,100%{stroke-dashoffset:0;opacity:0}}
+@media (prefers-reduced-motion:reduce){.pulse{animation:none}}
+@media (prefers-color-scheme:dark){
+text{fill:#9ba5b6}.h,.name,.mod{fill:#f2f4f8}.code{fill:#cdd4e0}.ok{fill:#56d364}.num,.buy{fill:#fff}
+.bg0{stop-color:#0c0e14}.bg1{stop-color:#121520}.frame{stroke:#2a303d}.dot{fill:#4a5263}.halo{opacity:.4}
+.backend{fill-opacity:.02;stroke:#434b5c}.crate{fill:#141824}.card{fill:#141824;stroke:#2d3444}.in{fill:#1a1f2d;stroke:#2b3242}.chip{fill:#10141e;stroke:#343c4e}.bar{fill:#262d3c}
+.phone{fill:#10141e;stroke:#434b5c}.screen{fill:#161b27}
+.ia{fill:#3a2214}.ib{fill:#28224a}.ig{fill:#12301d}.sa,.ha{stroke:#ff9d66}.sb,.hb{stroke:#b3a1ff}.sg{stroke:#56d364}.na,.ta{fill:#d9581c}.tb{fill:#8f71f5}.lead{fill:#f2f4f8}
+.la{stroke:#a85c34}.lb{stroke:#6a5bb0}.pa{stroke:#ffb086}.pb{stroke:#cbbfff}}
+</style>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop class="bg0"/><stop offset="1" class="bg1"/></linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#ff8a3d"/><stop offset=".5" stop-color="#f5477f"/><stop offset="1" stop-color="#7c5cff"/></linearGradient>
+<linearGradient id="go" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#e8590c"/><stop offset="1" stop-color="#e03e76"/></linearGradient>
+<radialGradient id="ga"><stop stop-color="#ff8a3d" stop-opacity=".16"/><stop offset="1" stop-color="#ff8a3d" stop-opacity="0"/></radialGradient>
+<radialGradient id="gb"><stop stop-color="#7c5cff" stop-opacity=".16"/><stop offset="1" stop-color="#7c5cff" stop-opacity="0"/></radialGradient>
+<radialGradient id="fade"><stop offset=".3" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" class="dot"/></pattern>
+<mask id="soft"><ellipse cx="460" cy="250" rx="500" ry="290" fill="url(#fade)"/></mask>
+<filter id="lift" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="5" stdDeviation="9" flood-color="#1b2340" flood-opacity=".1"/></filter>
+<filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="20"/></filter>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M2.5 1.5 8 5 2.5 8.5" class="icon ha"/></marker>
+<marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M2.5 1.5 8 5 2.5 8.5" class="icon hb"/></marker>
+</defs>
+<!-- Canvas -->
+<rect x="0.5" y="0.5" width="919" height="511" rx="20" fill="url(#bg)"/>
+<rect width="920" height="512" rx="20" fill="url(#dots)" mask="url(#soft)"/>
+<ellipse cx="260" cy="230" rx="330" ry="260" fill="url(#ga)"/><ellipse cx="680" cy="240" rx="330" ry="260" fill="url(#gb)"/>
+<rect x="0.5" y="0.5" width="919" height="511" rx="20" class="frame"/>
+<text x="26" y="40" class="zone">YOUR APP</text>
+<text x="268" y="40" class="zone">YOUR BACKEND</text>
+<text x="736" y="40" class="zone">GOOGLE</text>
+<!-- The app -->
+<g filter="url(#lift)">
+<rect x="24" y="54" width="158" height="386" rx="26" class="phone"/>
+</g>
+<rect x="31" y="61" width="144" height="372" rx="20" class="screen"/>
+<rect x="84" y="70" width="38" height="5" rx="2.5" class="bar"/>
+<circle cx="52" cy="91" r="9" class="bar"/>
+<rect x="67" y="85" width="48" height="5" rx="2.5" class="bar"/>
+<rect x="67" y="94" width="32" height="5" rx="2.5" class="bar"/>
+<rect x="41" y="110" width="124" height="86" rx="12" class="card"/>
+<text x="54" y="132" class="h">Premium</text>
+<text x="54" y="149">monthly</text>
+<rect x="54" y="158" width="98" height="28" rx="14" fill="url(#go)"/>
+<text x="103" y="176.7" class="buy" text-anchor="middle">Buy</text>
+<rect x="41" y="212" width="58" height="50" rx="10" class="bar"/>
+<rect x="107" y="212" width="58" height="50" rx="10" class="bar"/>
+<rect x="41" y="276" width="104" height="6" rx="3" class="bar"/>
+<rect x="41" y="290" width="124" height="6" rx="3" class="bar"/>
+<rect x="41" y="304" width="78" height="6" rx="3" class="bar"/>
+<rect x="41" y="368" width="124" height="54" rx="12" class="card"/>
+<circle cx="62" cy="395" r="11" class="ig"/><path d="m57.5 395.2 3.2 3.2 5.8-6.4" class="icon sg"/>
+<text x="81" y="391" class="h">Premium</text>
+<text x="81" y="408" class="ok">unlocked</text>
+<!-- The backend, with the crate -->
+<rect x="266" y="54" width="392" height="386" rx="18" class="backend"/>
+<rect x="290" y="84" width="344" height="244" rx="20" class="halo" fill="url(#edge)" filter="url(#glow)"/>
+<rect x="282" y="68" width="360" height="260" rx="16" class="crate"/>
+<rect x="296" y="80" width="28" height="28" rx="8" fill="url(#edge)"/>
+<path d="M310 87l7.5 4.2v8.4L310 103.8l-7.5-4.2v-8.4zM302.5 91.2l7.5 4.2 7.5-4.2M310 95.4v8.4" class="icon" stroke="#fff"/>
+<text x="334" y="100" class="name">google-play-billing</text>
+<rect x="552" y="83" width="76" height="22" rx="11" class="chip"/>
+<text x="590" y="98.2" class="tag" text-anchor="middle">Rust crate</text>
+<rect x="296" y="118" width="332" height="72" rx="12" class="in"/>
+<text x="310" y="141" class="mod">client</text>
+<text x="614" y="141" text-anchor="end">calls the Developer API</text>
+<rect x="310" y="154" width="42" height="24" rx="7" class="chip"/>
+<text x="331.0" y="170.0" class="code" text-anchor="middle">get</text>
+<rect x="361.3" y="154" width="100" height="24" rx="7" class="chip"/>
+<text x="411.3" y="170.0" class="code" text-anchor="middle">acknowledge</text>
+<rect x="470.6" y="154" width="70" height="24" rx="7" class="chip"/>
+<text x="505.6" y="170.0" class="code" text-anchor="middle">consume</text>
+<rect x="549.9" y="154" width="64" height="24" rx="7" class="chip"/>
+<text x="581.9" y="170.0" class="code" text-anchor="middle">refund</text>
+<rect x="296" y="212" width="154" height="104" rx="12" class="in"/>
+<text x="310" y="234" class="mod">purchases</text>
+<text x="310" y="252">paid? gives access?</text>
+<rect x="310" y="261" width="126" height="21" rx="7" class="chip"/>
+<text x="373.0" y="275.5" class="code" text-anchor="middle">is_purchased()</text>
+<rect x="310" y="286" width="126" height="21" rx="7" class="chip"/>
+<text x="373.0" y="300.5" class="code" text-anchor="middle">grants_access()</text>
+<rect x="474" y="212" width="154" height="104" rx="12" class="in"/>
+<text x="488" y="234" class="mod">rtdn</text>
+<text x="488" y="252">checks and parses</text>
+<rect x="488" y="261" width="126" height="21" rx="7" class="chip"/>
+<text x="551.0" y="275.5" class="code" text-anchor="middle">PushVerifier</text>
+<rect x="488" y="286" width="126" height="21" rx="7" class="chip"/>
+<text x="551.0" y="300.5" class="code" text-anchor="middle">PushEnvelope</text>
+<g filter="url(#lift)">
+<rect x="282" y="368" width="360" height="58" rx="14" class="card"/>
+</g>
+<rect x="294" y="381" width="32" height="32" rx="9" class="ia"/>
+<path d="M306 391.5 300.5 397l5.5 5.5M314 391.5l5.5 5.5-5.5 5.5" class="icon sa"/>
+<text x="337" y="393" class="h">Your code</text>
+<text x="337" y="411">stores the purchase, gives the product</text>
+<!-- Google -->
+<g filter="url(#lift)">
+<rect x="734" y="54" width="162" height="178" rx="14" class="card"/>
+</g>
+<rect x="746" y="67" width="32" height="32" rx="9" class="ia"/>
+<path d="M754.5 79.5h15l1.3 12h-17.6zM758 82.5v-4a4 4 0 0 1 8 0v4" class="icon sa"/>
+<text x="788" y="81" class="h">Google Play</text>
+<text x="788" y="98">Developer API</text>
+<text x="748" y="129">purchases</text>
+<text x="748" y="149">subscriptions</text>
+<text x="748" y="169">orders</text>
+<text x="748" y="189">voided purchases</text>
+<text x="748" y="209">external transactions</text>
+<g filter="url(#lift)">
+<rect x="734" y="272" width="162" height="168" rx="14" class="card"/>
+</g>
+<rect x="746" y="285" width="32" height="32" rx="9" class="ib"/>
+<path d="M762 298.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M755.6 294.6a9 9 0 0 0 0 12.8M768.4 294.6a9 9 0 0 1 0 12.8" class="icon sb"/>
+<text x="788" y="299" class="h">Pub/Sub</text>
+<text x="788" y="316">Google Cloud</text>
+<text x="748" y="343">renewed</text>
+<text x="748" y="363">cancelled</text>
+<text x="748" y="383">on hold</text>
+<text x="748" y="403">expired</text>
+<text x="748" y="423">voided</text>
+<!-- A purchase -->
+<path d="M167 172H294" class="line la" marker-end="url(#a)"/>
+<path d="M167 172H294" class="pulse pa" pathLength="100"/>
+<text x="224" y="140" text-anchor="middle">purchase</text>
+<text x="224" y="156" text-anchor="middle">token</text>
+<circle cx="224" cy="172" r="10.5" class="na"/>
+<text x="224" y="176.2" class="num" text-anchor="middle">1</text>
+<path d="M630 142H732" class="line la" marker-end="url(#a)"/>
+<path d="M630 142H732" class="pulse pa" pathLength="100" style="animation-delay:0.5s"/>
+<circle cx="696" cy="142" r="10.5" class="na"/>
+<text x="696" y="146.2" class="num" text-anchor="middle">2</text>
+<text x="696" y="125" text-anchor="middle">look up</text>
+<path d="M732 170H630" class="line la" marker-end="url(#a)"/>
+<path d="M732 170H630" class="pulse pa" pathLength="100" style="animation-delay:1.0s"/>
+<text x="696" y="188" text-anchor="middle">purchase</text>
+<path d="M373 191V210" class="line la" marker-end="url(#a)"/>
+<path d="M373 191V210" class="pulse pa" pathLength="100" style="animation-delay:1.4s"/>
+<path d="M373 330V366" class="line la" marker-end="url(#a)"/>
+<path d="M373 330V366" class="pulse pa" pathLength="100" style="animation-delay:1.7s"/>
+<circle cx="373" cy="347" r="10.5" class="na"/>
+<text x="373" y="351.2" class="num" text-anchor="middle">3</text>
+<text x="389" y="351.5">its state</text>
+<path d="M280 397H167" class="line la" marker-end="url(#a)"/>
+<path d="M280 397H167" class="pulse pa" pathLength="100" style="animation-delay:2.2s"/>
+<circle cx="224" cy="397" r="10.5" class="na"/>
+<text x="224" y="401.2" class="num" text-anchor="middle">4</text>
+<text x="224" y="424" text-anchor="middle">product</text>
+<path d="M462 366V192" class="line la" marker-end="url(#a)"/>
+<path d="M462 366V192" class="pulse pa" pathLength="100" style="animation-delay:2.6s"/>
+<circle cx="462" cy="347" r="10.5" class="na"/>
+<text x="462" y="351.2" class="num" text-anchor="middle">5</text>
+<text x="478" y="351.5">acknowledge</text>
+<!-- A change of it -->
+<path d="M815 234V270" class="line lb" marker-end="url(#b)"/>
+<path d="M815 234V270" class="pulse pb" pathLength="100"/>
+<text x="824" y="256.5">changes</text>
+<path d="M732 290H630" class="line lb" marker-end="url(#b)"/>
+<path d="M732 290H630" class="pulse pb" pathLength="100" style="animation-delay:0.7s"/>
+<text x="696" y="282" text-anchor="middle">push</text>
+<path d="M551 210V192" class="line lb" marker-end="url(#b)"/>
+<path d="M551 210V192" class="pulse pb" pathLength="100" style="animation-delay:1.5s"/>
+<text x="460" y="481" text-anchor="middle"><tspan class="ta">●</tspan><tspan class="lead" dx="7">A user buys:</tspan> the purchase is looked up before the product is given.<tspan class="tb" dx="22">●</tspan><tspan class="lead" dx="7">It changes:</tspan> a push, and it is looked up again.</text>
+</svg>

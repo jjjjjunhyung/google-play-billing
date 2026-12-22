@@ -53,7 +53,10 @@
 //! The app gets the external transaction token when the user goes through
 //! the alternative billing flow, before any payment. It does not show that
 //! the user paid: report a transaction once your payment system says it is
-//! complete. The token belongs to that user's purchase, so keep it, and the
+//! complete. Record it in your own store first and report from there, so
+//! that a report that fails is made again within the 24 hours.
+//!
+//! The token belongs to that user's purchase, so keep it, and the
 //! `Debug` output of the types that hold it, out of your logs. The errors of
 //! the client leave it out.
 

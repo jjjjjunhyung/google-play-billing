@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-22
+
+### Changed
+
+- The README is less than a third of its length. Its first example verifies a
+  purchase by the token the app sends, which it did not show before, and the
+  longer guides are left to the API documentation. A drawing shows where the
+  crate sits between an app, its backend and Google Play.
+- The API documentation takes over the examples only the README had: retrying a
+  call, revoking a subscription, refunding an order, answering a refund review,
+  reporting an external transaction, and storing a purchase for its user before
+  it is acknowledged.
+- The documentation of `Subscriptions::cancel` says that it stops the next
+  renewal, and that the type of the cancellation decides whether the commitment
+  of an installment plan is still charged. It said that all payments stop.
+- The crate description names in-app purchases as IAP too, and the validation
+  of receipts, as other stores call it.
+
 ## [0.2.10] - 2026-12-22
 
 ### Changed
@@ -274,7 +292,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...HEAD
+[0.2.11]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...v0.2.8

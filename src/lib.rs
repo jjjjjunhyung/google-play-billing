@@ -121,12 +121,7 @@ pub use unknown::{UnknownCode, UnknownValue};
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 // Compiles the code blocks of the README as doctests. They use the client,
-// with its transport and with a service account key, and the push verifier.
-#[cfg(all(
-    doctest,
-    feature = "reqwest",
-    feature = "gcp-auth",
-    feature = "push-auth"
-))]
+// with its transport and with a service account key.
+#[cfg(all(doctest, feature = "reqwest", feature = "gcp-auth"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
