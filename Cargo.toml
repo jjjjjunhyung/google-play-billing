@@ -10,7 +10,7 @@ documentation = "https://docs.rs/google-play-billing"
 readme = "README.md"
 keywords = ["android-iap", "android-subscription", "in-app-purchase", "purchase-validation", "receipt-validation"]
 categories = ["api-bindings", "finance", "web-programming"]
-exclude = [".github/", "tools/"]
+exclude = [".github/", "assets/", "tools/"]
 
 [features]
 default = ["reqwest", "gcp-auth"]

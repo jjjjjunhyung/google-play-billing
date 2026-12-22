@@ -936,10 +936,11 @@ impl<'a> Subscriptions<'a> {
     /// Cancels a subscription purchase
     /// (`purchases.subscriptionsv2.cancel`).
     ///
-    /// A cancellation stops the payments to come. It refunds nothing and
-    /// takes nothing back: the user keeps the subscription until it expires.
+    /// A cancellation stops the next renewal. It refunds nothing and takes
+    /// nothing back: the user keeps the subscription until it expires.
     /// `context` says who asked for it, which decides whether the user can
-    /// restore the subscription: see [`CancellationType`](crate::purchases::CancellationType).
+    /// restore the subscription, and whether the commitment of an installment
+    /// plan is still charged: see [`CancellationType`](crate::purchases::CancellationType).
     ///
     /// # Errors
     ///
@@ -979,6 +980,20 @@ impl<'a> Subscriptions<'a> {
     /// What is revoked ends at once, and the user is refunded the way
     /// `context` says: in full, for the time that was left, or for one item
     /// of a subscription with add-ons. See [`RevocationContext`].
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::RevocationContext;
+    ///
+    /// /// Ends the subscription now and refunds the time that was left.
+    /// async fn end_subscription(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .revoke(purchase_token, &RevocationContext::prorated_refund())
+    ///         .await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1525,6 +1540,14 @@ impl<'a> Orders<'a> {
     /// The user keeps what was bought. To take that back as well, use
     /// [`refund_and_revoke`](Self::refund_and_revoke). Google Play does not
     /// refund an order that is more than three years old.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// async fn refund_order(client: &Client, order_id: &str) -> Result<(), Error> {
+    ///     client.app("com.example.app").orders().refund(order_id).await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///

@@ -11,12 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The README is about a third of its length. It opens with verifying a purchase
-  by the token the app sends, which it did not show before, and leaves the
-  longer guides to the API documentation.
+- The README is less than a third of its length. Its first example verifies a
+  purchase by the token the app sends, which it did not show before, and the
+  longer guides are left to the API documentation. A drawing shows where the
+  crate sits between an app, its backend and Google Play.
 - The API documentation takes over the examples only the README had: retrying a
-  call, answering a refund review, reporting an external transaction, and
-  storing a purchase for its user before it is acknowledged.
+  call, revoking a subscription, refunding an order, answering a refund review,
+  reporting an external transaction, and storing a purchase for its user before
+  it is acknowledged.
+- The documentation of `Subscriptions::cancel` says that it stops the next
+  renewal, and that the type of the cancellation decides whether the commitment
+  of an installment plan is still charged. It said that all payments stop.
 - The crate description names in-app purchases as IAP too, and the validation
   of receipts, as other stores call it.
 
