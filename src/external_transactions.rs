@@ -56,13 +56,14 @@
 //! complete. Record it in your own store first and report from there, so
 //! that a report that fails is made again within the 24 hours.
 //!
-//! The token belongs to that user's purchase, so keep it, and the
-//! `Debug` output of the types that hold it, out of your logs. The errors of
-//! the client leave it out.
+//! The token belongs to that user's purchase, so keep it out of your logs.
+//! The errors of the client and the `Debug` output of the types here leave it
+//! out.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::conceal::debug_concealing;
 use crate::serde_util::{is_default, string_enum};
 
 /// A transaction made outside Google Play's billing: what is reported with
@@ -287,7 +288,7 @@ impl Price {
 }
 
 /// The address of the user, for the tax.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct ExternalTransactionAddress {
@@ -300,6 +301,13 @@ pub struct ExternalTransactionAddress {
     /// such as `KERALA`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub administrative_area: Option<String>,
+}
+
+debug_concealing! {
+ExternalTransactionAddress {
+    region_code,
+    administrative_area => "[administrative area]",
+}
 }
 
 impl ExternalTransactionAddress {
@@ -319,7 +327,7 @@ impl ExternalTransactionAddress {
 }
 
 /// A transaction that is not part of a recurring series.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct OneTimeExternalTransaction {
@@ -330,13 +338,19 @@ pub struct OneTimeExternalTransaction {
     pub external_transaction_token: Option<String>,
 }
 
+debug_concealing! {
+OneTimeExternalTransaction {
+    external_transaction_token => "[external transaction token]",
+}
+}
+
 /// A transaction that is part of a recurring series, such as a payment of a
 /// subscription or of a one-time product paid in several parts, like a
 /// preorder.
 ///
 /// Start from [`first`](Self::first) for the first transaction of the
 /// series and from [`later`](Self::later) for the others.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct RecurringExternalTransaction {
@@ -362,6 +376,16 @@ pub struct RecurringExternalTransaction {
     /// the report only. Google means to retire it with reporting by hand.
     #[serde(skip_serializing_if = "is_default")]
     pub migrated_transaction_program: ExternalTransactionProgram,
+}
+
+debug_concealing! {
+RecurringExternalTransaction {
+    external_transaction_token => "[external transaction token]",
+    initial_external_transaction_id,
+    external_subscription,
+    other_recurring_product,
+    migrated_transaction_program,
+}
 }
 
 impl RecurringExternalTransaction {

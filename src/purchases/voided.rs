@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::conceal::debug_concealing;
 use crate::serde_util::{int_enum, is_default};
 
 /// One page of voided purchases, as returned by
@@ -60,7 +61,7 @@ pub struct PageInfo {
 
 /// A purchase that was voided: cancelled, charged back, or refunded and
 /// taken back from the user.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct VoidedPurchase {
@@ -100,6 +101,19 @@ pub struct VoidedPurchase {
     /// when the purchase is void as a whole.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voided_quantity: Option<i32>,
+}
+
+debug_concealing! {
+VoidedPurchase {
+    kind,
+    purchase_token => "[purchase token]",
+    order_id,
+    purchase_time,
+    voided_time,
+    voided_source,
+    voided_reason,
+    voided_quantity,
+}
 }
 
 int_enum! {

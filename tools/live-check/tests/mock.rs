@@ -1,10 +1,10 @@
 //! Runs the checker against a mock of Google. Everything a purchase would
 //! say has "secret" in it here, and no line of a report may repeat it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use live_check::check::{fingerprint, run};
+use live_check::check::{fingerprint, run, run_until};
 use live_check::config::{Action, Config, Credentials, Mode};
 use live_check::report::Report;
 use serde_json::{Value, json};
@@ -497,6 +497,95 @@ async fn acknowledges_and_consumes_when_told_to() {
     assert_eq!(report.times_worked("purchases.products.consume"), 1);
     assert_eq!(report.times_worked("purchases.products.acknowledge"), 0);
     assert_eq!(report.times_worked("purchases.subscriptionsv2.get"), 2);
+    assert_nothing_secret(&report);
+}
+
+/// A resubscription made in the Play Store, which names the expired purchase
+/// until it is acknowledged.
+fn resubscribed() -> Value {
+    let mut purchase =
+        subscription_purchase("SUBSCRIPTION_STATE_ACTIVE", "ACKNOWLEDGEMENT_STATE_PENDING");
+    purchase
+        .as_object_mut()
+        .unwrap()
+        .remove("externalAccountIdentifiers");
+    purchase["outOfAppPurchaseContext"] = json!({
+        "expiredPurchaseToken": "expired-token-secret",
+        "expiredExternalAccountIdentifiers": {
+            "obfuscatedExternalAccountId": "account-secret",
+            "obfuscatedExternalProfileId": "profile-secret",
+        },
+    });
+    purchase
+}
+
+#[tokio::test]
+async fn acknowledges_a_resubscription_with_the_account_ids_of_the_expired_purchase() {
+    let server = MockServer::start().await;
+    get_at_first(
+        &server,
+        &subscription_path(SUBSCRIPTION_TOKEN),
+        resubscribed(),
+        2,
+    )
+    .await;
+    let mut acknowledged = active();
+    acknowledged["externalAccountIdentifiers"] = json!({
+        "obfuscatedExternalAccountId": "account-secret",
+        "obfuscatedExternalProfileId": "profile-secret",
+    });
+    get(
+        &server,
+        &subscription_path(SUBSCRIPTION_TOKEN),
+        acknowledged,
+    )
+    .await;
+    post(&server, ACKNOWLEDGE, json!({}), 1).await;
+    subscription_order(&server).await;
+    get(&server, "purchases/voidedpurchases", json!({})).await;
+
+    let mut config = config(&server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    config.acknowledge = true;
+    let report = run(config, Mode::Inspect).await.unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    assert_eq!(
+        bodies(&server, ":acknowledge").await,
+        [json!({"externalAccountIds": {
+            "obfuscatedAccountId": "account-secret",
+            "obfuscatedProfileId": "profile-secret",
+        }})]
+    );
+    assert_nothing_secret(&report);
+}
+
+#[tokio::test]
+async fn a_resubscription_that_does_not_get_the_account_ids_is_a_finding() {
+    let server = MockServer::start().await;
+    get_at_first(
+        &server,
+        &subscription_path(SUBSCRIPTION_TOKEN),
+        resubscribed(),
+        2,
+    )
+    .await;
+    get(&server, &subscription_path(SUBSCRIPTION_TOKEN), active()).await;
+    post(&server, ACKNOWLEDGE, json!({}), 1).await;
+    subscription_order(&server).await;
+    get(&server, "purchases/voidedpurchases", json!({})).await;
+
+    let mut config = config(&server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    config.acknowledge = true;
+    let report = run(config, Mode::Inspect).await.unwrap();
+
+    assert_eq!(
+        report.findings(),
+        [
+            "purchases.subscriptions.acknowledge: the purchase does not have the account IDs it was acknowledged with"
+        ]
+    );
     assert_nothing_secret(&report);
 }
 
@@ -1579,6 +1668,179 @@ async fn watch_checks_a_purchase_each_time_a_notification_names_it() {
     );
     let last = leases.last().unwrap();
     assert!(both(&last) && last["ackDeadlineSeconds"] == 0);
+}
+
+/// Done once the run asks for messages a second time, for then it is through
+/// with those it got the first time. After half a minute it is done anyway.
+async fn pulled_twice(server: &MockServer) {
+    let second_pull = async {
+        while server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path().ends_with(":pull"))
+            .count()
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(30), second_pull).await;
+}
+
+#[tokio::test]
+async fn a_watch_that_is_told_to_stop_hands_its_messages_back() {
+    let server = MockServer::start().await;
+    pubsub(&server, vec![vec![test_notification()]]).await;
+    get(&server, "purchases/voidedpurchases", json!({})).await;
+
+    let started = Instant::now();
+    let report = run_until(
+        with_pubsub(config(&server)),
+        Mode::Watch(Duration::from_secs(600)),
+        pulled_twice(&server),
+    )
+    .await
+    .unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert_eq!(report.findings(), NONE);
+    assert!(has_line(&report, "stopped before its time"));
+    assert!(has_line(&report, "findings: 0"));
+    assert_eq!(report.times_notified("test"), 1);
+    let leases = bodies(&server, ":modifyAckDeadline").await;
+    assert_eq!(leases.last().unwrap()["ackDeadlineSeconds"], 0);
+}
+
+#[tokio::test]
+async fn a_watch_that_is_told_to_stop_looks_at_no_further_purchase() {
+    let server = MockServer::start().await;
+    pubsub(&server, vec![]).await;
+    get(&server, "purchases/voidedpurchases", json!({})).await;
+
+    let mut config = with_pubsub(config(&server));
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    let report = run_until(
+        config,
+        Mode::Watch(Duration::from_secs(600)),
+        std::future::ready(()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    assert!(has_line(&report, "stopped before its time"));
+    assert_eq!(report.times_worked("purchases.subscriptionsv2.get"), 0);
+    assert_eq!(report.times_worked("purchases.voidedpurchases.list"), 1);
+}
+
+fn refund_review() -> Value {
+    json!({
+        "version": "1.0",
+        "packageName": "com.example.app",
+        "eventTimeMillis": "1765627200000",
+        "pendingRefundReviewNotification": {
+            "version": "1.0",
+            "pendingRefundToken": "refund-token-secret",
+            "orderId": PRODUCT_ORDER,
+            "refundReason": 7,
+        },
+    })
+}
+
+#[tokio::test]
+async fn watch_renews_its_leases_before_each_answer_to_a_refund_review() {
+    let server = MockServer::start().await;
+    pubsub(&server, vec![vec![refund_review(), refund_review()]]).await;
+    let order = processed(PRODUCT_ORDER);
+    get(&server, &format!("orders/{PRODUCT_ORDER}"), order.clone()).await;
+    get(&server, "orders:batchGet", json!({"orders": [order]})).await;
+    get(&server, "purchases/voidedpurchases", json!({})).await;
+    let answer = format!("orders/{PRODUCT_ORDER}:reviewrefund");
+    post(&server, &answer, json!({}), 2).await;
+
+    let mut config = with_pubsub(config(&server));
+    config.decline_refunds = true;
+    config.lease_renewal = Duration::ZERO;
+    let report = run_until(
+        config,
+        Mode::Watch(Duration::from_secs(600)),
+        pulled_twice(&server),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    let requests = server.received_requests().await.unwrap();
+    let steps: Vec<&str> = requests
+        .iter()
+        .filter_map(|request| match request.url.path().rsplit_once(':')?.1 {
+            step @ ("modifyAckDeadline" | "reviewrefund") => Some(step),
+            _ => None,
+        })
+        .collect();
+    // The leases as the messages come, and again before each answer.
+    let expected = [
+        "modifyAckDeadline",
+        "modifyAckDeadline",
+        "reviewrefund",
+        "modifyAckDeadline",
+        "reviewrefund",
+    ];
+    assert!(steps.starts_with(&expected), "{steps:?}");
+}
+
+#[tokio::test]
+async fn watch_declines_a_refund_only_when_told_to() {
+    for told in [true, false] {
+        let server = MockServer::start().await;
+        pubsub(&server, vec![vec![refund_review()]]).await;
+        let order = processed(PRODUCT_ORDER);
+        get(&server, &format!("orders/{PRODUCT_ORDER}"), order.clone()).await;
+        get(&server, "orders:batchGet", json!({"orders": [order]})).await;
+        get(&server, "purchases/voidedpurchases", json!({})).await;
+        let answer = format!("orders/{PRODUCT_ORDER}:reviewrefund");
+        post(&server, &answer, json!({}), u64::from(told)).await;
+
+        let mut config = with_pubsub(config(&server));
+        config.decline_refunds = told;
+        let report = run_until(
+            config,
+            Mode::Watch(Duration::from_secs(600)),
+            pulled_twice(&server),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.findings(), NONE);
+        let answers = u32::from(told);
+        assert_eq!(report.times_worked("orders.reviewrefund"), answers);
+        assert_eq!(report.times_worked("orders.get"), answers);
+        if told {
+            assert_eq!(
+                bodies(&server, ":reviewrefund").await,
+                [json!({
+                    "pendingRefundToken": "refund-token-secret",
+                    "refundPreference": "DECLINE",
+                    "sampleContentProvided": false,
+                })]
+            );
+        }
+        assert_nothing_secret(&report);
+    }
+}
+
+#[tokio::test]
+async fn only_a_watch_declines_refunds() {
+    let server = MockServer::start().await;
+    for mode in [Mode::Inspect, Mode::Act(Action::Cancel)] {
+        let mut config = config(&server);
+        config.decline_refunds = true;
+        config.act_purchase = Some(fingerprint(SUBSCRIPTION_TOKEN));
+        let message = run(config, mode).await.err().expect("a wrong setting");
+        assert_eq!(message, "GPB_DECLINE_REFUNDS applies to watch alone");
+    }
 }
 
 #[tokio::test]

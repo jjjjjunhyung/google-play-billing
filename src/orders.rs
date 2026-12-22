@@ -19,18 +19,20 @@
 //!
 //! An order holds the purchase token and the buyer's address. A refund
 //! review holds the refund token and, in its usage events, the user's IP
-//! address, location and account IDs. The `Debug` output of either contains
-//! them, so keep it out of your logs.
+//! address, location and account IDs. Keep them out of your logs. The `Debug`
+//! output of either shows that each is there and not what it is, but for the
+//! country of an address or a location.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::conceal::debug_concealing;
 pub use crate::purchases::Money;
 use crate::serde_util::{is_default, string_enum};
 
 /// One transaction on Google Play, as returned by `orders.get` and
 /// `orders.batchGet`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct Order {
@@ -86,6 +88,25 @@ pub struct Order {
     pub developer_revenue_in_buyer_currency: Option<Money>,
 }
 
+debug_concealing! {
+Order {
+    order_id,
+    purchase_token => "[purchase token]",
+    state,
+    create_time,
+    last_event_time,
+    buyer_address,
+    total,
+    tax,
+    order_details,
+    order_history,
+    line_items,
+    points_details,
+    sales_channel,
+    developer_revenue_in_buyer_currency,
+}
+}
+
 string_enum! {
     /// The state of an order.
     pub enum OrderState {
@@ -125,7 +146,7 @@ string_enum! {
 }
 
 /// The buyer's address, as far as taxes depend on it.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct BuyerAddress {
@@ -139,6 +160,14 @@ pub struct BuyerAddress {
     /// Postal code. Absent where Google is the merchant of record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buyer_postcode: Option<String>,
+}
+
+debug_concealing! {
+BuyerAddress {
+    buyer_country,
+    buyer_state => "[state]",
+    buyer_postcode => "[postcode]",
+}
 }
 
 /// How an order was set up when it was created.
@@ -492,7 +521,7 @@ pub struct PointsDetails {
 ///     .with_consumption_usage_events(vec![download]);
 /// assert_eq!(request.consumption_usage_events.len(), 1);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct OrdersReviewRefundRequest {
@@ -517,6 +546,16 @@ pub struct OrdersReviewRefundRequest {
     /// takes up to 1000 of them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub consumption_usage_events: Vec<ConsumptionUsageEvent>,
+}
+
+debug_concealing! {
+OrdersReviewRefundRequest {
+    pending_refund_token => "[refund token]",
+    refund_preference,
+    sample_content_provided,
+    consumption_percentage_milliunits,
+    consumption_usage_events,
+}
 }
 
 impl OrdersReviewRefundRequest {
@@ -569,7 +608,7 @@ string_enum! {
 }
 
 /// One time the user consumed or used what was bought.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct ConsumptionUsageEvent {
@@ -598,8 +637,19 @@ pub struct ConsumptionUsageEvent {
     pub obfuscated_profile_id: Option<String>,
 }
 
+debug_concealing! {
+ConsumptionUsageEvent {
+    consumption_time,
+    consumption_item_description => "[description]",
+    ip_address => "[IP address]",
+    location,
+    obfuscated_account_id => "[account ID]",
+    obfuscated_profile_id => "[profile ID]",
+}
+}
+
 /// Roughly where content was consumed.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct CoarseLocation {
@@ -617,6 +667,15 @@ pub struct CoarseLocation {
     /// A part of the city or town, such as a neighbourhood or a district.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sublocality: Option<String>,
+}
+
+debug_concealing! {
+CoarseLocation {
+    region_code,
+    administrative_area => "[administrative area]",
+    locality => "[locality]",
+    sublocality => "[sublocality]",
+}
 }
 
 /// The body of an `orders.batchGet` response.

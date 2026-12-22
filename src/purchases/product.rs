@@ -2,11 +2,12 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::AcknowledgementState;
+use crate::conceal::debug_concealing;
 use crate::serde_util::{is_default, string_enum};
 
 /// The state of a one-time product purchase, as returned by
 /// `purchases.productsv2.getproductpurchasev2`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct ProductPurchaseV2 {
@@ -25,8 +26,9 @@ pub struct ProductPurchaseV2 {
         serialize_with = "crate::serde_util::google_datetime"
     )]
     pub purchase_completion_time: Option<Timestamp>,
-    /// ID of the order. Absent if the purchase has no order, such as one made
-    /// with a promo code or a Play Games reward.
+    /// ID of the order. Absent while the payment is pending, and if the
+    /// purchase has no order, such as one made with a promo code or a Play
+    /// Games reward.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_id: Option<String>,
     /// Whether the purchase has been acknowledged.
@@ -45,6 +47,21 @@ pub struct ProductPurchaseV2 {
     /// Present only for a test purchase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_purchase_context: Option<TestPurchaseContext>,
+}
+
+debug_concealing! {
+ProductPurchaseV2 {
+    kind,
+    product_line_item,
+    purchase_state_context,
+    purchase_completion_time,
+    order_id,
+    acknowledgement_state,
+    obfuscated_external_account_id => "[account ID]",
+    obfuscated_external_profile_id => "[profile ID]",
+    region_code,
+    test_purchase_context,
+}
 }
 
 impl ProductPurchaseV2 {
@@ -75,7 +92,8 @@ impl ProductPurchaseV2 {
     /// True while the purchase is paid for and unacknowledged. Consuming a
     /// purchase also acknowledges it. Acknowledge or consume only once the
     /// product is recorded for the user. Google Play refunds and revokes a
-    /// purchase that stays unacknowledged for three days.
+    /// purchase that stays unacknowledged for three days, or for five minutes
+    /// if it was made with a test card.
     pub fn needs_acknowledgement(&self) -> bool {
         self.is_purchased() && self.acknowledgement_state == AcknowledgementState::Pending
     }

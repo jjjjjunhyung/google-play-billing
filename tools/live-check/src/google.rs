@@ -40,6 +40,16 @@ const STATUS_NAMES: &[&str] = &[
 /// The reasons Google gives for an error that say something about a run. A
 /// reason that is not one of these is not printed.
 const REASONS: &[&str] = &[
+    // Those of an `ErrorInfo`, as `google.api.ErrorReason` lists them.
+    "ACCESS_TOKEN_EXPIRED",
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+    "ACCOUNT_STATE_INVALID",
+    "CREDENTIALS_MISSING",
+    "IAM_PERMISSION_DENIED",
+    "RATE_LIMIT_EXCEEDED",
+    "RESOURCE_QUOTA_EXCEEDED",
+    "SERVICE_DISABLED",
+    // Those of the error list.
     "accessNotConfigured",
     "applicationNotFound",
     "authError",

@@ -22,8 +22,46 @@ pub type TokenFuture<'a> = Pin<Box<dyn Future<Output = Result<String, BoxError>>
 /// [`token_timeout`](super::ClientBuilder::token_timeout), 30 seconds unless
 /// set, and drops the future. That ends a wait only where the future gives
 /// control back: an implementation that blocks its thread is not cut short.
+///
+/// # Workload Identity Federation
+///
+/// A server outside Google Cloud, on AWS for example, can do without a
+/// service account key: `GOOGLE_APPLICATION_CREDENTIALS` then names a file of
+/// the type `external_account`, which Google's own `google-cloud-auth` crate
+/// reads. It caches the token as well:
+///
+/// ```ignore
+/// use google_cloud_auth::credentials::{AccessTokenCredentials, Builder};
+/// use google_play_billing::client::{Client, SCOPE, TokenFuture, TokenSource};
+///
+/// struct Federated(AccessTokenCredentials);
+///
+/// impl TokenSource for Federated {
+///     fn access_token(&self) -> TokenFuture<'_> {
+///         Box::pin(async {
+///             // Its errors quote what the servers it asks answer.
+///             let token = self.0.access_token().await;
+///             Ok(token.map_err(|_| "google-cloud-auth got no access token")?.token)
+///         })
+///     }
+/// }
+///
+/// let credentials = Builder::default()
+///     .with_scopes([SCOPE])
+///     .build_access_token_credentials()?;
+/// let client = Client::builder()
+///     .token_source(Federated(credentials))
+///     .build()?;
+/// ```
 pub trait TokenSource: Send + Sync {
     /// Returns an access token that carries the [`SCOPE`] scope.
+    ///
+    /// # Errors
+    ///
+    /// An error becomes the source of an
+    /// [`Error::Auth`](super::Error::Auth) as it is, and ends up in a log with
+    /// it. So leave out of it what must not be there, such as a token, a key,
+    /// or an answer that can quote either.
     fn access_token(&self) -> TokenFuture<'_>;
 }
 

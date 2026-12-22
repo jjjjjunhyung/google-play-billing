@@ -101,6 +101,15 @@
 //!                 // or consume the purchase, each unless you already have.
 //!             }
 //!         }
+//!         Notification::VoidedPurchase(voided) => {
+//!             // Refunded or charged back. Take back what the order
+//!             // `voided.order_id` gave the user, once. After a partial refund,
+//!             // `refundable_quantity` of the purchase says how many are left.
+//!         }
+//!         Notification::PendingRefundReview(review) => {
+//!             // The user disputes a charge. Google Play waits 24 hours for
+//!             // what you say to it: see `Orders::review_refund`.
+//!         }
 //!         Notification::Test(_) => println!("Pub/Sub is wired up"),
 //!         _ => {}
 //!     }
@@ -160,8 +169,13 @@
 //! # Logging
 //!
 //! Purchase tokens, refund tokens and the obfuscated account and profile IDs
-//! identify a purchase or its buyer. The `Debug` output of a notification
-//! contains them, so keep it out of your logs.
+//! identify a purchase or its buyer, so keep them out of your logs. The `Debug`
+//! output of a notification says `[purchase token]` in place of the token, and
+//! the like for the others. Of an unknown kind of notification it names the
+//! members and leaves out what they hold, and of a push it leaves out the
+//! data, the ordering key and the values of the attributes. The fields
+//! themselves have the values, and so has the notification when it is
+//! serialized.
 
 #[cfg(feature = "push-auth")]
 mod auth;
@@ -247,9 +261,29 @@ pub enum Notification {
 ///
 /// It comes only from parsing, which keeps the members the crate did not
 /// recognise so that the notification can still be inspected or passed on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UnknownNotification {
     members: Map<String, Value>,
+}
+
+/// Shows the names of the members only: what they hold is not known, and may
+/// be a token.
+impl std::fmt::Debug for UnknownNotification {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Names<'a>(&'a Map<String, Value>);
+
+        impl std::fmt::Debug for Names<'_> {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.debug_set().entries(self.0.keys()).finish()
+            }
+        }
+
+        let Self { members } = self;
+        formatter
+            .debug_struct("UnknownNotification")
+            .field("members", &Names(members))
+            .finish()
+    }
 }
 
 impl UnknownNotification {

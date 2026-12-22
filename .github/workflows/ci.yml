@@ -110,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Compares the public API with the latest release on crates.io. Within
-      # 0.2 a release only adds, as the Stability section of the README says.
+      # 0.3 a release only adds, as the Status section of the README says.
       - uses: obi1kenobi/cargo-semver-checks-action@v2
         with:
           release-type: minor

@@ -14,7 +14,9 @@ live-check inspect
     voided purchases.
 live-check watch <minutes>
     Keeps pulling notifications for that long, and checks each purchase as
-    its notification arrives. Make the test purchases while it runs.
+    its notification arrives. Make the test purchases while it runs. Ctrl-C
+    ends it before that: the messages go back to the subscription, and the
+    run sums up what it found.
 live-check act <cancel|revoke|defer|refund|refund-and-revoke>
     Changes one purchase and checks what became of it: the purchase whose
     fingerprint GPB_ACT_PURCHASE gives. If the run does not come across that
@@ -34,14 +36,15 @@ live-check push-token
 Every answer is fetched twice, as Google sends it and through the crate. A
 member or a constant that the API revision of the crate does not have, a
 member the crate does not keep and a call that fails are findings, and a
-run with findings exits with status 1.
+run with findings exits with status 1. `latestOrderId` of a subscription,
+which Google still sends and no longer documents, is noted and is none.
 
 The output is meant to be readable by anyone. It names a member only if the
-API revision documents it, and a constant only if the revision lists it.
-What the revision does not have is counted and placed, not named, and
-nothing a purchase says is printed: no purchase token, order ID, product ID
-or account. A purchase is named by a fingerprint: the SHA-256 of its
-purchase token, in hex.
+API revision documents it or if it is `latestOrderId`, and a constant only if
+the revision lists it. What the revision does not have is counted and placed,
+not named, and nothing a purchase says is printed: no purchase token, order
+ID, product ID or account. A purchase is named by a fingerprint: the SHA-256
+of its purchase token, in hex.
 
 Settings, as environment variables:
   GPB_PACKAGE_NAME          package name of the app
@@ -73,6 +76,9 @@ Settings, as environment variables:
                             purchases that need it
   GPB_CONSUME               inspect and watch: product IDs of the one-time
                             products to consume
+  GPB_DECLINE_REFUNDS       watch: `true` to answer each refund review with
+                            the suggestion to decline the refund, also that
+                            of a purchase that is not a test purchase
   GPB_PUSH_TOKEN_FILE       push-token: a file that holds the token
   GPB_PUSH_AUDIENCE         push-token: the audience the token was made for
   GPB_PUSH_SERVICE_ACCOUNT  push-token: the email of the service account the
@@ -105,7 +111,13 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match live_check::check::run(config, mode).await {
+    let stop = async {
+        let watches = matches!(mode, Mode::Watch(_));
+        if !watches || tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    match live_check::check::run_until(config, mode, stop).await {
         Ok(report) if report.findings().is_empty() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::from(1),
         Err(message) => {

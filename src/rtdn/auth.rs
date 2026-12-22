@@ -42,6 +42,10 @@ const LONGEST_TOKEN: usize = 16 * 1024;
 /// cost a request to Google.
 const REFETCH_AFTER: Duration = Duration::from_secs(60);
 
+/// How long pushes fail at once after a fetch of the keys ran into the time
+/// limit. Each would otherwise wait as long as that fetch did.
+const HOLD_BACK: Duration = Duration::from_secs(10);
+
 /// How long the keys are kept: what is left of the `max-age` of Google's
 /// answer once its `Age` is taken off, within these bounds. An answer with
 /// `no-store` or `no-cache` has no time left, and one without `max-age` is
@@ -65,7 +69,9 @@ const KEEP_BY_DEFAULT: Duration = Duration::from_secs(60 * 60);
 /// `Age` is taken off, though for a minute at least and a day at most. An
 /// answer with `no-store` or `no-cache` counts as having no time left, and
 /// one without `max-age` is kept for an hour. A token that names a key it
-/// does not have makes it fetch the keys again, at most once a minute.
+/// does not have makes it fetch the keys again, at most once a minute. When a
+/// fetch runs into the time limit, the pushes of the next ten seconds that
+/// need one fail at once.
 /// Cloning is cheap and the clones share the keys, so build one verifier and
 /// reuse it.
 ///
@@ -115,8 +121,9 @@ struct Inner {
     timeout: Duration,
     cache: Mutex<KeyCache>,
     /// Lets one push at a time fetch the keys, while the others wait for
-    /// what it gets.
-    fetching: tokio::sync::Mutex<()>,
+    /// what it gets. Holds until when none is to fetch them, after a fetch
+    /// that ran into the time limit.
+    fetching: tokio::sync::Mutex<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -276,14 +283,24 @@ impl PushVerifier {
                 Plan::Fetch => cache.fetches,
             }
         };
-        let _turn = inner.fetching.lock().await;
+        let mut held_back_until = inner.fetching.lock().await;
         match lock(&inner.cache).plan_after_waiting(seen, key_id) {
             Plan::Use(keys) => return Ok(keys),
             Plan::Fail(why) => return Err(PushAuthError::Keys(why.into())),
             Plan::Fetch => {}
         }
+        if held_back_until.is_some_and(|until| Instant::now() < until) {
+            return Err(PushAuthError::Keys(
+                "fetching them ran into the time limit seconds ago".into(),
+            ));
+        }
         let traced = trace::Request::new(methods::GOOGLE_PUBLIC_KEYS);
         let fetched = trace::fetch(&traced, self.fetch_keys(&traced)).await;
+        let timed_out = fetched.as_ref().is_err_and(|error| {
+            let error = error.downcast_ref::<TransportError>();
+            error.is_some_and(TransportError::is_timeout)
+        });
+        *held_back_until = timed_out.then(|| Instant::now() + HOLD_BACK);
         let mut cache = lock(&inner.cache);
         cache.fetches += 1;
         cache.last = Some((Instant::now(), fetched.is_ok()));
@@ -409,7 +426,7 @@ impl PushVerifierBuilder {
                 service_account,
                 timeout: self.timeout,
                 cache: Mutex::default(),
-                fetching: tokio::sync::Mutex::new(()),
+                fetching: tokio::sync::Mutex::default(),
             }),
         })
     }
@@ -1321,6 +1338,37 @@ mod tests {
         verifier.verify(&push).await.unwrap();
         assert_eq!(server.fetches(), 1);
         tokio::time::advance(Duration::from_secs(20)).await;
+        verifier.verify(&push).await.unwrap();
+        assert_eq!(server.fetches(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fails_pushes_at_once_after_a_fetch_that_ran_into_the_time_limit() {
+        let server = KeyServer::new();
+        server.google().delay = Duration::from_secs(3600);
+        let verifier = server.verifier();
+        let push = authorization(&claims());
+        for (waits, fetches) in [(30, 1), (0, 1), (0, 1)] {
+            let started = Instant::now();
+            let error = verifier.verify(&push).await.unwrap_err();
+            assert!(!error.is_rejection(), "{error:?}");
+            assert_eq!(started.elapsed(), Duration::from_secs(waits));
+            assert_eq!(server.fetches(), fetches);
+        }
+        server.google().delay = Duration::ZERO;
+        tokio::time::advance(HOLD_BACK).await;
+        verifier.verify(&push).await.unwrap();
+        assert_eq!(server.fetches(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetches_the_keys_again_at_once_after_a_fetch_that_failed_in_time() {
+        let server = KeyServer::new();
+        server.google().status = 503;
+        let verifier = server.verifier();
+        let push = authorization(&claims());
+        verifier.verify(&push).await.unwrap_err();
+        server.google().status = 200;
         verifier.verify(&push).await.unwrap();
         assert_eq!(server.fetches(), 2);
     }

@@ -87,9 +87,9 @@ async fn push(State(app): State<App>, request: Request) -> StatusCode {
 
     match handle(&app.client, &notification).await {
         Ok(()) => StatusCode::NO_CONTENT,
-        // Google does not know the purchase token, or no longer: trying again
-        // would not help.
-        Err(Error::Api(error)) if error.is_not_found() || error.is_gone() => {
+        // Google Play has no purchase under the token, or no longer: trying
+        // again would not help.
+        Err(Error::Api(error)) if error.is_invalid_purchase_token() => {
             eprintln!("dropping a notification: {error}");
             StatusCode::NO_CONTENT
         }
@@ -127,6 +127,14 @@ async fn handle(client: &Client, notification: &DeveloperNotification) -> Result
                 purchase.is_purchased(),
                 purchase.needs_acknowledgement(),
             );
+        }
+        // A backend takes back what the order gave the user.
+        Notification::VoidedPurchase(voided) => {
+            println!("voided: {} {}", voided.product_type, voided.refund_type);
+        }
+        // A backend answers with `orders().review_refund(..)`.
+        Notification::PendingRefundReview(review) => {
+            println!("refund review: {}", review.refund_reason);
         }
         Notification::Test(_) => println!("Pub/Sub is wired up"),
         _ => {}

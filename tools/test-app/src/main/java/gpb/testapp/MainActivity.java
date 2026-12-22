@@ -47,6 +47,8 @@ public final class MainActivity extends Activity {
     private LinearLayout offers;
     private LinearLayout owned;
     private TextView log;
+    /** Counts the times the products were loaded, so that only the latest answers show. */
+    private int loads;
     /** Counts the lookups of what the account owns, so that only the latest one shows. */
     private int lookups;
     /** The IDs that were loaded as one-time products: only those can be consumed. */
@@ -144,8 +146,9 @@ public final class MainActivity extends Activity {
         offers.removeAllViews();
         oneTimeProducts.clear();
         oneTimeProducts.addAll(ids(productIds));
-        query(ids(subscriptionIds), ProductType.SUBS);
-        query(ids(productIds), ProductType.INAPP);
+        int load = ++loads;
+        query(load, ids(subscriptionIds), ProductType.SUBS);
+        query(load, ids(productIds), ProductType.INAPP);
     }
 
     private static List<String> ids(EditText field) {
@@ -158,10 +161,14 @@ public final class MainActivity extends Activity {
         return ids;
     }
 
-    private void query(List<String> ids, String type) {
+    private void query(int load, List<String> ids, String type) {
         if (ids.isEmpty()) {
             return;
         }
+        // Stands where the buttons go until Google Play has answered.
+        TextView progress = new TextView(this);
+        progress.setText("Loading " + ids + " ...");
+        offers.addView(progress);
         List<QueryProductDetailsParams.Product> products = new ArrayList<>();
         for (String id : ids) {
             products.add(QueryProductDetailsParams.Product.newBuilder()
@@ -172,7 +179,20 @@ public final class MainActivity extends Activity {
         QueryProductDetailsParams params =
                 QueryProductDetailsParams.newBuilder().setProductList(products).build();
         billing.queryProductDetailsAsync(params, (result, found) -> runOnUiThread(() -> {
+            // An answer to an earlier tap of the button: the list is no longer its own.
+            if (load != loads) {
+                return;
+            }
             say("Products (" + type + "): " + describe(result));
+            if (result.getResponseCode() != BillingResponseCode.OK) {
+                progress.setText("Could not load " + ids + ": " + describe(result) + ". Try again.");
+                return;
+            }
+            if (found.getProductDetailsList().isEmpty()) {
+                progress.setText("Google Play sells none of " + ids + " to this account.");
+            } else {
+                offers.removeView(progress);
+            }
             for (ProductDetails product : found.getProductDetailsList()) {
                 showOffers(product);
             }

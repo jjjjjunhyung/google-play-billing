@@ -5,8 +5,10 @@ real-time developer notifications of a test app. It fetches each answer twice,
 as Google sends it and through the crate, and reports as a finding a member or
 a constant that the API revision of the crate does not have, a member the
 crate does not keep, and a call that fails. A run with findings exits with
-status 1. The output names no purchase token, order ID, product ID or account,
-so it can be shared as it is.
+status 1. One member is noted and is no finding: `latestOrderId` of a
+subscription, which Google still sends and no longer documents. The output
+names no purchase token, order ID, product ID or account, so it can be shared
+as it is.
 
 Run it from this directory. `--help` prints the modes and the settings:
 
@@ -100,7 +102,9 @@ With `GPB_PACKAGE_NAME`, the credentials and `GPB_PUBSUB_SUBSCRIPTION` set:
 1. Start `watch`, and make the test purchases on the device while it runs: a
    subscription and a one-time product. Each purchase is checked as its
    notification arrives. `GPB_ACKNOWLEDGE=true` acknowledges the purchases
-   that need it, and `GPB_CONSUME` names the one-time products to consume:
+   that need it, and `GPB_CONSUME` names the one-time products to consume.
+   `GPB_DECLINE_REFUNDS=true` answers refund reviews. Ctrl-C ends the run
+   early, with its summary:
 
    ```sh
    GPB_ACKNOWLEDGE=true cargo run --locked -- watch 30
@@ -118,6 +122,42 @@ With `GPB_PACKAGE_NAME`, the credentials and `GPB_PUBSUB_SUBSCRIPTION` set:
    ```sh
    GPB_ACT_PURCHASE=FINGERPRINT cargo run --locked -- act cancel
    ```
+
+### What to try
+
+License testers get test cards that behave in a certain way
+([one-time products][test-one-time], [subscriptions][test-subscriptions]).
+Look at the payment method before each purchase: an account that is not among
+the license testers pays for real. A monthly test subscription renews every
+five minutes, up to six times, and a test purchase nobody acknowledges is
+refunded after five minutes.
+
+The device is needed to buy a one-time product, and a subscription the first
+time. The subscriptions page of the Play Store on the web changes the card of
+a test subscription, pauses it, cancels it and restores it. For one that has
+expired, open the page with `?sku=PRODUCT_ID&package=APPLICATION_ID` to
+subscribe again.
+
+The last run through all of it was on 2026-12-22, with 0.2.12:
+
+| Case | How to make it | What has to come out | What came |
+| --- | --- | --- | --- |
+| Product bought | Test card that always approves | `ONE_TIME_PRODUCT_PURCHASED`, purchased; consumed after `GPB_CONSUME` | As expected |
+| Slow payment, approved | Slow test card that approves | Pending without access, then purchased | As expected. No notification while it is pending |
+| Slow payment, declined | Slow test card that declines | `ONE_TIME_PRODUCT_CANCELED` | As expected. Not on the list of voided purchases |
+| Not acknowledged | Leave a purchase alone | Voided after five minutes | As expected, with Google as the source |
+| Chargeback | Test card that approves, then charges back, with `GPB_DECLINE_REFUNDS=true` | A refund review with its token, and an answer Google Play accepts | As expected. The review came two minutes after the purchase, and the refund five minutes after the review, whatever the answer said |
+| Subscription bought | `watch` with `GPB_ACKNOWLEDGE=true` | `SUBSCRIPTION_PURCHASED`, active, acknowledged | As expected |
+| Renewed | Wait five minutes | `SUBSCRIPTION_RENEWED`, a later expiry, a new order | As expected |
+| Payment problem | Change the card to the one that always declines, and back | Grace period with access, hold without, then recovered | As expected. After its sixth renewal a subscription just expires |
+| Cancelled and restored | In the Play Store | `SUBSCRIPTION_CANCELED` with access, `SUBSCRIPTION_RESTARTED` | As expected |
+| Cancelled by the backend | `act cancel` | Cancelled, with access until it expires | As expected. The user can restore it |
+| Resubscribed | After it expired, in the Play Store | `outOfAppPurchaseContext` until acknowledged, and then the account IDs | As expected, under a new token without a linked one |
+| Paused | In the Play Store | `SUBSCRIPTION_PAUSED` without access | As expected. `pausedStateContext` is there from the moment the pause is asked for |
+| Deferred | `act defer` | A later expiry | As expected |
+| Revoked | `act revoke` | `SUBSCRIPTION_REVOKED`, expired, the refund on the order | As expected. No voided purchase |
+| Refunded | `act refund` | The refund on the order | As expected. No notification and no voided purchase |
+| Refunded and revoked | `act refund-and-revoke` | A voided purchase, the refund on the order | As expected |
 
 `push-token` needs none of this: it checks a token Google signed for a service
 account, as Pub/Sub sends with each push of an authenticated push
@@ -138,6 +178,8 @@ for Google Play and an APK for a device. Both read from the environment
   `TEST_APP_KEYSTORE_PASSWORD`, `TEST_APP_KEY_ALIAS` and
   `TEST_APP_KEY_PASSWORD`, and the variable `TEST_APP_ID`, the application ID.
 
+[test-one-time]: https://developer.android.com/google/play/billing/test/one-time
+[test-subscriptions]: https://developer.android.com/google/play/billing/test/subscriptions
 [getting-ready]: https://developer.android.com/google/play/billing/getting-ready
 [license-testing]: https://support.google.com/googleplay/android-developer/answer/6062777
 [test-setup]: https://developer.android.com/google/play/billing/test/setup

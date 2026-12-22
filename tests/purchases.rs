@@ -1303,3 +1303,91 @@ fn plan_transition_is_cancelled_by_product_id() {
         json!({ "productId": "student_plan", "etag": "etag-1" })
     );
 }
+
+#[test]
+fn tells_which_product_a_subscription_gives_access_to() {
+    let item = |product: &str, order: &str, expiry: &str| {
+        serde_json::json!({
+            "productId": product, "latestSuccessfulOrderId": order, "expiryTime": expiry,
+        })
+    };
+    let later = "2199-01-01T00:00:00Z";
+    let purchase = |state: &str, items: Vec<serde_json::Value>| -> SubscriptionPurchaseV2 {
+        serde_json::from_value(serde_json::json!({
+            "subscriptionState": state, "lineItems": items,
+        }))
+        .unwrap()
+    };
+
+    let basic = purchase(
+        "SUBSCRIPTION_STATE_ACTIVE",
+        vec![item("basic", "GPA.1", later)],
+    );
+    assert!(basic.grants_access());
+    assert!(basic.grants_access_to("basic"));
+    assert!(!basic.grants_access_to("premium"));
+
+    // A change to a dearer product that is not the user's yet.
+    let deferred = purchase(
+        "SUBSCRIPTION_STATE_ACTIVE",
+        vec![item("basic", "GPA.1", later), item("premium", "", later)],
+    );
+    assert!(deferred.grants_access_to("basic"));
+    assert!(!deferred.grants_access_to("premium"));
+
+    let expired_add_on = purchase(
+        "SUBSCRIPTION_STATE_ACTIVE",
+        vec![
+            item("basic", "GPA.1", later),
+            item("add_on", "GPA.2", "2020-01-01T00:00:00Z"),
+        ],
+    );
+    assert!(expired_add_on.grants_access_to("basic"));
+    assert!(!expired_add_on.grants_access_to("add_on"));
+
+    let on_hold = purchase(
+        "SUBSCRIPTION_STATE_ON_HOLD",
+        vec![item("basic", "GPA.1", later)],
+    );
+    assert!(!on_hold.grants_access_to("basic"));
+
+    // The clock of the server is past the expiry time, and Google Play still
+    // calls the subscription active: the item that expires last goes on.
+    let earlier = "2020-01-01T00:00:00Z";
+    let just_past = "2020-02-01T00:00:00Z";
+    for (state, goes_on) in [
+        ("SUBSCRIPTION_STATE_ACTIVE", true),
+        ("SUBSCRIPTION_STATE_IN_GRACE_PERIOD", true),
+        ("SUBSCRIPTION_STATE_CANCELED", false),
+    ] {
+        let renewing = purchase(
+            state,
+            vec![
+                item("basic", "GPA.1", just_past),
+                item("add_on", "GPA.2", earlier),
+            ],
+        );
+        assert_eq!(renewing.grants_access(), goes_on, "{state}");
+        assert_eq!(renewing.grants_access_to("basic"), goes_on, "{state}");
+        assert!(!renewing.grants_access_to("add_on"), "{state}");
+    }
+
+    // The item that expires last is not the user's, so it says nothing about
+    // the other one.
+    let deferred = purchase(
+        "SUBSCRIPTION_STATE_ACTIVE",
+        vec![item("basic", "GPA.1", earlier), item("premium", "", later)],
+    );
+    assert!(!deferred.grants_access_to("basic"));
+    assert!(!deferred.grants_access_to("premium"));
+
+    // Nor can an item be the last when another does not say when it expires.
+    let mut without_expiry = item("basic", "GPA.1", later);
+    without_expiry["expiryTime"].take();
+    let unknown = purchase(
+        "SUBSCRIPTION_STATE_ACTIVE",
+        vec![without_expiry, item("add_on", "GPA.2", earlier)],
+    );
+    assert!(!unknown.grants_access_to("add_on"));
+    assert!(!unknown.grants_access_to("basic"));
+}

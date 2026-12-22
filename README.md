@@ -31,7 +31,7 @@ again.][overview]
 
 ```toml
 [dependencies]
-google-play-billing = "0.2"
+google-play-billing = "0.3"
 ```
 
 The client needs a Tokio runtime with time and I/O enabled, as `#[tokio::main]`
@@ -61,7 +61,9 @@ async fn verify_purchase(client: &Client, purchase_token: &str) -> Result<(), Er
     let purchase = app.products().get(purchase_token).await?;
     // Not while the payment is pending, and not once it was cancelled.
     if purchase.is_purchased() {
-        // Give the products the purchase names to the user it belongs to.
+        // Give the products the purchase names to the user it belongs to, and
+        // store that. Then `consume` the purchase, or `acknowledge` it if the
+        // product is bought only once.
     }
     Ok(())
 }
@@ -71,8 +73,12 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
     let app = client.app("com.example.app");
     let purchase = app.subscriptions().get(purchase_token).await?;
     // A cancelled subscription gives access until it expires.
-    if purchase.grants_access() {
-        // Give access to the user the purchase belongs to.
+    if purchase.grants_access_to("premium") {
+        // Give `premium` to the user the purchase belongs to, and store that.
+        // Only then acknowledge it, or Google Play refunds it.
+        if purchase.needs_acknowledgement() {
+            app.subscriptions().acknowledge("premium", purchase_token).await?;
+        }
     }
     Ok(())
 }
@@ -80,6 +86,8 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
 
 - **Trust the purchase, not the app.** It names the product, and the user's
   account if the app attached its ID.
+- **A token Google Play has no purchase for is an error.**
+  [`is_invalid_purchase_token`] tells it from an error that may pass.
 - **Give a product once** for each purchase token, and as many of it as the
   `quantity` of its line item says. A consumed purchase still reads as
   purchased, so record the token with what you gave.
@@ -87,7 +95,8 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
   Play refunds it. For a prepaid plan shorter than a week, the limit is half its
   duration.
 - **A subscription can hold several products**, with add-ons or a change of plan
-  under way: `items_granting_access_at` tells which of them the user has now.
+  under way. `grants_access_to` answers for one product, `grants_access` for any
+  of them.
 - **A test purchase costs nothing.** It has a `test_purchase_context`, or a
   `test_purchase` if it is a subscription.
 
@@ -120,6 +129,14 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
                 // acknowledge the purchase, each unless you already have.
             }
         }
+        Notification::VoidedPurchase(voided) => {
+            // Refunded or charged back: take back what the order
+            // `voided.order_id` gave the user, or the part of it refunded.
+        }
+        Notification::PendingRefundReview(review) => {
+            // The user disputes a charge. Google Play waits 24 hours for what
+            // you say to it, with `orders().review_refund(..)`.
+        }
         _ => {}
     }
     Ok(())
@@ -129,8 +146,9 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
 - **Check each push before you parse it**, since anyone who finds the endpoint
   can call it. Turn on [authentication for the push subscription], and check its
   token with [`PushVerifier`] (feature `push-auth`).
-- **Keep purchase tokens and account IDs out of your logs**, and the `Debug`
-  output of the types that hold them.
+- **Keep purchase tokens and account IDs out of your logs.** The `Debug` output
+  of this crate's types leaves them out, and the buyer's name, email and address,
+  but for the country.
 - [`examples/push_endpoint.rs`](examples/push_endpoint.rs) puts the pieces
   together in an endpoint on axum.
 
@@ -140,8 +158,8 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
   subscription until it expires.
 - [`subscriptions().revoke`] ends a subscription, or one item of it, at once and
   with a refund.
-- [`orders().refund`] refunds a Google Play order. `refund_and_revoke` also takes
-  back what is not consumed.
+- [`orders().refund`] refunds a Google Play order, and no notification tells of
+  it. `refund_and_revoke` also takes back what is not consumed.
 - [`voided_purchases().list`] lists the purchases Google Play recorded as voided in
   the last 30 days.
 
@@ -187,9 +205,12 @@ next:
 
 - The types and requests are checked against Google's description of the Google
   Play Developer API, and the notification codes against its RTDN reference.
+- Test purchases made on an Android device were fetched, acknowledged,
+  consumed, cancelled, deferred, refunded and revoked on Google Play itself. The
+  crate read every answer and every notification that came.
 - `PushVerifier` has checked a real token that Google signed for a service
   account.
-- Code that builds against 0.2.0 builds against every later 0.2 release: they
+- Code that builds against 0.3.0 builds against every later 0.3 release: they
   only add.
 - The minimum supported Rust version is 1.85.
 
@@ -212,6 +233,7 @@ Google Play is a trademark of Google LLC.
 [App Store Server API]: https://developer.apple.com/documentation/appstoreserverapi
 [authentication for the push subscription]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 [feature flags]: https://docs.rs/google-play-billing/latest/google_play_billing/index.html#features
+[`is_invalid_purchase_token`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ApiError.html#method.is_invalid_purchase_token
 [`PushVerifier`]: https://docs.rs/google-play-billing/latest/google_play_billing/rtdn/struct.PushVerifier.html
 [`subscriptions().cancel`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Subscriptions.html#method.cancel
 [`subscriptions().revoke`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Subscriptions.html#method.revoke

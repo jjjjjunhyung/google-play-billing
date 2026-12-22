@@ -35,6 +35,8 @@ pub struct Config {
     pub acknowledge: bool,
     /// Product IDs of the one-time products to consume once purchased.
     pub consume: Vec<String>,
+    /// Whether to answer the refund reviews with a suggestion to decline.
+    pub decline_refunds: bool,
     /// Where the Google Play Developer API is.
     pub api_base_url: String,
     /// Where the Pub/Sub API is.
@@ -140,6 +142,7 @@ impl Config {
             act_purchase: None,
             acknowledge: false,
             consume: Vec::new(),
+            decline_refunds: false,
             api_base_url: "https://androidpublisher.googleapis.com/".to_owned(),
             pubsub_base_url: "https://pubsub.googleapis.com/".to_owned(),
             pull_wait: Duration::from_secs(20),
@@ -210,11 +213,13 @@ impl Config {
         config.subscription_tokens = list("GPB_SUBSCRIPTION_TOKENS");
         config.product_tokens = list("GPB_PRODUCT_TOKENS");
         config.consume = list("GPB_CONSUME");
-        config.acknowledge = match read("GPB_ACKNOWLEDGE").as_deref().map(str::trim) {
-            None | Some("0" | "false") => false,
-            Some("1" | "true") => true,
-            Some(_) => return Err("GPB_ACKNOWLEDGE is `true` or `false`".to_owned()),
+        let switch = |name: &str| match read(name).as_deref().map(str::trim) {
+            None | Some("0" | "false") => Ok(false),
+            Some("1" | "true") => Ok(true),
+            Some(_) => Err(format!("{name} is `true` or `false`")),
         };
+        config.acknowledge = switch("GPB_ACKNOWLEDGE")?;
+        config.decline_refunds = switch("GPB_DECLINE_REFUNDS")?;
         if let Some(url) = read("GPB_API_BASE_URL") {
             config.api_base_url = url.trim().to_owned();
         }
@@ -274,6 +279,7 @@ mod tests {
             ("GPB_SUBSCRIPTION_TOKENS", "one, two\nthree"),
             ("GPB_CONSUME", "coins_100"),
             ("GPB_ACKNOWLEDGE", "true"),
+            ("GPB_DECLINE_REFUNDS", "1"),
         ])
         .unwrap_or_else(|message| panic!("{message}"));
         assert_eq!(config.package_name, "com.example.app");
@@ -289,6 +295,7 @@ mod tests {
         assert!(config.product_tokens.is_empty());
         assert_eq!(config.consume, ["coins_100"]);
         assert!(config.acknowledge);
+        assert!(config.decline_refunds);
         assert_eq!(
             config.api_base_url,
             "https://androidpublisher.googleapis.com/"
@@ -297,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_message_about_a_setting_does_not_repeat_its_value() {
-        let cases: [&[(&str, &str)]; 5] = [
+        let cases: [&[(&str, &str)]; 6] = [
             &[
                 ("GPB_PACKAGE_NAME", "secret value"),
                 ("GPB_ACCESS_TOKEN", "t"),
@@ -317,6 +324,11 @@ mod tests {
                 ("GPB_PACKAGE_NAME", "com.example.app"),
                 ("GPB_ACCESS_TOKEN", "t"),
                 ("GPB_ACKNOWLEDGE", "secret value"),
+            ],
+            &[
+                ("GPB_PACKAGE_NAME", "com.example.app"),
+                ("GPB_ACCESS_TOKEN", "t"),
+                ("GPB_DECLINE_REFUNDS", "secret value"),
             ],
         ];
         for case in cases {
