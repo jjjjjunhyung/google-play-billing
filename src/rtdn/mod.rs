@@ -66,6 +66,61 @@
 //! A message can come more than once, and a forged notification can name a
 //! real purchase.
 //!
+#![cfg_attr(feature = "client", doc = "```no_run")]
+#![cfg_attr(not(feature = "client"), doc = "```ignore")]
+//! use google_play_billing::client::Client;
+//! use google_play_billing::purchases::SubscriptionPurchaseV2;
+//! use google_play_billing::rtdn::{Notification, PushEnvelope};
+//!
+//! type Error = Box<dyn std::error::Error>;
+//!
+//! async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Error> {
+//!     let notification = PushEnvelope::from_slice(body)?.notification()?;
+//!     if notification.package_name != "com.example.app" {
+//!         return Ok(()); // Not one of your apps.
+//!     }
+//!     let app = client.app(&notification.package_name);
+//!
+//!     match &notification.payload {
+//!         Notification::Subscription(change) => {
+//!             let purchase = app.subscriptions().get(&change.purchase_token).await?;
+//!             // Store first. The acknowledgement comes after, and only if
+//!             // storing worked.
+//!             store_subscription(&change.purchase_token, &purchase).await?;
+//!             let product_id = purchase.line_items.first().and_then(|item| item.product_id.as_deref());
+//!             if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
+//!                 app.subscriptions()
+//!                     .acknowledge(product_id, &change.purchase_token)
+//!                     .await?;
+//!             }
+//!         }
+//!         Notification::OneTimeProduct(change) => {
+//!             let purchase = app.products().get(&change.purchase_token).await?;
+//!             if purchase.is_purchased() {
+//!                 // Give the product for this purchase token, then acknowledge
+//!                 // or consume the purchase, each unless you already have.
+//!             }
+//!         }
+//!         Notification::Test(_) => println!("Pub/Sub is wired up"),
+//!         _ => {}
+//!     }
+//!     Ok(())
+//! }
+//!
+//! /// Stores the purchase token and `purchase.grants_access()` for the user the
+//! /// purchase belongs to.
+//! async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchaseV2) -> Result<(), Error> {
+//!     // Find the user through `purchase.account_identifiers()`, or through your
+//!     // own record of `purchase.earlier_purchase_token()`. For a resubscription
+//!     // made in the Play Store both come from the expired purchase, which Google
+//!     // Play drops once the new purchase is acknowledged.
+//!     //
+//!     // Stop granting access by `purchase.replaced_purchase_token()`, if there
+//!     // is one: this purchase took its place.
+//!     todo!()
+//! }
+//! ```
+//!
 //! [authentication]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 //!
 //! # Pull subscriptions and unwrapped push

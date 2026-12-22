@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "google-play-billing"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",

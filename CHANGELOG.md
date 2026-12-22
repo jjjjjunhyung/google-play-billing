@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-22
+
+### Changed
+
+- The README is about a third of its length. It opens with verifying a purchase
+  by the token the app sends, which it did not show before, and leaves the
+  longer guides to the API documentation.
+- The API documentation takes over the examples only the README had: retrying a
+  call, answering a refund review, reporting an external transaction, and
+  storing a purchase for its user before it is acknowledged.
+- The crate description names in-app purchases as IAP too, and the validation
+  of receipts, as other stores call it.
+
 ## [0.2.10] - 2026-12-22
 
 ### Changed
@@ -274,7 +287,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...HEAD
+[0.2.11]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.7...v0.2.8
