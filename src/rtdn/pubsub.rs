@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::{DeveloperNotification, ParseError};
+use crate::conceal::debug_concealing;
 
 /// The JSON body Cloud Pub/Sub posts to a push endpoint.
 ///
@@ -24,7 +25,7 @@ pub struct PushEnvelope {
 }
 
 /// A Cloud Pub/Sub message as delivered to a push endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PubsubMessage {
     /// The payload, base64-encoded.
@@ -40,6 +41,16 @@ pub struct PubsubMessage {
     pub attributes: HashMap<String, String>,
     /// Ordering key, if the publisher set one.
     pub ordering_key: Option<String>,
+}
+
+debug_concealing! {
+    PubsubMessage {
+        data => "[notification]",
+        message_id,
+        publish_time,
+        attributes => "[value]",
+        ordering_key => "[ordering key]",
+    }
 }
 
 impl PushEnvelope {

@@ -40,8 +40,10 @@
 //! expired purchase tokens, the account and profile IDs, and for a purchase
 //! made with Subscribe with Google the buyer's name and email address. A
 //! voided purchase holds its purchase token, and an acknowledgement the IDs
-//! it sends. The `Debug` output of each contains them, so keep it out of your
-//! logs.
+//! it sends. Keep them out of your logs. The `Debug` output of the types here
+//! shows that each is there and not what it is, as in
+//! `linked_purchase_token: Some([purchase token])`. The fields themselves have
+//! the values, and so has the purchase when it is serialized.
 
 mod changes;
 mod common;

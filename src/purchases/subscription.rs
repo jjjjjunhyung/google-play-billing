@@ -2,11 +2,12 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{AcknowledgementState, Money};
+use crate::conceal::debug_concealing;
 use crate::serde_util::{is_default, string_enum};
 
 /// The state of a subscription purchase, as returned by
 /// `purchases.subscriptionsv2.get`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct SubscriptionPurchaseV2 {
@@ -35,7 +36,10 @@ pub struct SubscriptionPurchaseV2 {
     /// upgrade or downgrade, or a switch between prepaid and auto-renewing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked_purchase_token: Option<String>,
-    /// Details of a pause. Present only in the paused state.
+    /// Details of a pause: when the subscription resumes. Google Play gives
+    /// them from the moment the user asks for the pause, while the
+    /// subscription is still active, and not only in the paused state as its
+    /// reference says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused_state_context: Option<PausedStateContext>,
     /// Details of a cancellation. Present only in the cancelled and expired
@@ -72,6 +76,27 @@ pub struct SubscriptionPurchaseV2 {
     pub out_of_app_purchase_context: Option<OutOfAppPurchaseContext>,
 }
 
+debug_concealing! {
+SubscriptionPurchaseV2 {
+    kind,
+    region_code,
+    line_items,
+    start_time,
+    subscription_state,
+    linked_purchase_token => "[purchase token]",
+    paused_state_context,
+    canceled_state_context,
+    in_grace_period_state_context,
+    on_hold_state_context,
+    test_purchase,
+    acknowledgement_state,
+    external_account_identifiers,
+    subscribe_with_google_info,
+    etag,
+    out_of_app_purchase_context,
+}
+}
+
 impl SubscriptionPurchaseV2 {
     /// The latest expiry time among the items of the purchase.
     pub fn expiry_time(&self) -> Option<Timestamp> {
@@ -106,9 +131,12 @@ impl SubscriptionPurchaseV2 {
     /// set beyond the years a [`Timestamp`] holds counts as the earliest or
     /// the latest time there is.
     ///
+    /// # Panics
+    ///
     /// On `wasm32-unknown-unknown` the standard library has no clock. There
     /// the time comes from `jiff`, which reads it from JavaScript if its `js`
-    /// feature is on and panics if it is not.
+    /// feature is on and panics if it is not. Without it, give the time to
+    /// [`grants_access_at`](Self::grants_access_at).
     pub fn grants_access(&self) -> bool {
         self.grants_access_when(clock::now)
     }
@@ -144,6 +172,12 @@ impl SubscriptionPurchaseV2 {
         &self,
         now: Timestamp,
     ) -> impl Iterator<Item = &SubscriptionPurchaseLineItem> {
+        self.items_until_they_expire()
+            .filter(move |item| item.expiry_time.is_some_and(|expiry| expiry > now))
+    }
+
+    /// The line items that entitle the user as long as they have not expired.
+    fn items_until_they_expire(&self) -> impl Iterator<Item = &SubscriptionPurchaseLineItem> {
         let gives_access = matches!(
             self.subscription_state,
             SubscriptionState::Active
@@ -156,7 +190,45 @@ impl SubscriptionPurchaseV2 {
                     .latest_successful_order_id
                     .as_deref()
                     .is_some_and(|order_id| !order_id.is_empty())
-                && item.expiry_time.is_some_and(|expiry| expiry > now)
+        })
+    }
+
+    /// Whether the purchase gives the user the product `product_id` right now.
+    ///
+    /// Ask this for each product your app sells rather than
+    /// [`grants_access`](Self::grants_access), which is true for a purchase
+    /// of any of them, the cheapest included.
+    ///
+    /// It does if one of its items is for the product, is the user's and has
+    /// not expired, by the rules of
+    /// [`items_granting_access_at`](Self::items_granting_access_at). At least
+    /// one item of a purchase that is active or in its grace period has not
+    /// expired: that is what these states mean. So the item that expires last
+    /// gives access then, whatever the system clock shows, and the clock
+    /// decides for the others.
+    ///
+    /// The purchase is a snapshot, so fetch it again rather than keeping it
+    /// around.
+    ///
+    /// The method is not there on `wasm32-unknown-unknown`, where the standard
+    /// library has no clock. Look for the product in what
+    /// [`items_granting_access_at`](Self::items_granting_access_at) returns
+    /// for a time you give it.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn grants_access_to(&self, product_id: &str) -> bool {
+        let expiry = self
+            .items_until_they_expire()
+            .filter(|item| item.product_id.as_deref() == Some(product_id))
+            .filter_map(|item| item.expiry_time)
+            .max();
+        expiry.is_some_and(|expiry| {
+            // An item that does not say when it expires may be the last.
+            let expires_last = self
+                .line_items
+                .iter()
+                .all(|other| other.expiry_time.is_some_and(|other| other <= expiry));
+            let goes_on = self.subscription_state != SubscriptionState::Canceled && expires_last;
+            goes_on || expiry > clock::now()
         })
     }
 
@@ -238,8 +310,9 @@ impl SubscriptionPurchaseV2 {
     /// user's expired purchase.
     ///
     /// Google Play refunds and revokes a new purchase that stays
-    /// unacknowledged for three days. A prepaid plan shorter than a week has
-    /// half its duration instead. Each top-up of a prepaid plan is a new
+    /// unacknowledged for three days, or for five minutes if it was made with
+    /// a test card. A prepaid plan shorter than a week has half its duration
+    /// instead. Each top-up of a prepaid plan is a new
     /// purchase with a purchase token of its own, and needs acknowledging
     /// like the first.
     pub fn needs_acknowledgement(&self) -> bool {
@@ -758,7 +831,7 @@ pub struct UserInitiatedCancellation {
 }
 
 /// The user's answer to the cancellation survey.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct CancelSurveyResult {
@@ -769,6 +842,13 @@ pub struct CancelSurveyResult {
     /// [`Others`](CancelSurveyReason::Others).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_user_input: Option<String>,
+}
+
+debug_concealing! {
+CancelSurveyResult {
+    reason,
+    reason_user_input => "[user input]",
+}
 }
 
 string_enum! {
@@ -840,7 +920,7 @@ pub struct RenewalDeclinedContext {
 pub struct TestPurchase {}
 
 /// The identifiers the app attached to a purchase.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct ExternalAccountIdentifiers {
@@ -855,6 +935,14 @@ pub struct ExternalAccountIdentifiers {
     /// The obfuscated ID of the user's profile in the app, if the app set one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub obfuscated_external_profile_id: Option<String>,
+}
+
+debug_concealing! {
+ExternalAccountIdentifiers {
+    external_account_id => "[account ID]",
+    obfuscated_external_account_id => "[account ID]",
+    obfuscated_external_profile_id => "[profile ID]",
+}
 }
 
 impl ExternalAccountIdentifiers {
@@ -873,7 +961,7 @@ impl ExternalAccountIdentifiers {
 /// The user's profile for a purchase made with Subscribe with Google.
 ///
 /// The values are those at the time of the purchase.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct SubscribeWithGoogleInfo {
@@ -894,8 +982,18 @@ pub struct SubscribeWithGoogleInfo {
     pub family_name: Option<String>,
 }
 
+debug_concealing! {
+SubscribeWithGoogleInfo {
+    profile_id => "[profile ID]",
+    profile_name => "[name]",
+    email_address => "[email address]",
+    given_name => "[name]",
+    family_name => "[name]",
+}
+}
+
 /// Details of a subscription bought outside the app.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct OutOfAppPurchaseContext {
@@ -909,11 +1007,16 @@ pub struct OutOfAppPurchaseContext {
     pub expired_external_account_identifiers: Option<ExternalAccountIdentifiers>,
 }
 
-/// The clock [`SubscriptionPurchaseV2::grants_access`] reads.
-#[cfg(not(all(
-    any(target_arch = "wasm32", target_arch = "wasm64"),
-    target_os = "unknown"
-)))]
+debug_concealing! {
+OutOfAppPurchaseContext {
+    expired_purchase_token => "[purchase token]",
+    expired_external_account_identifiers,
+}
+}
+
+/// The clock [`SubscriptionPurchaseV2::grants_access`] and
+/// [`SubscriptionPurchaseV2::grants_access_to`] read.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 mod clock {
     use std::time::SystemTime;
 
@@ -969,10 +1072,7 @@ mod clock {
 ///
 /// On `wasm32-unknown-unknown` only `jiff` can tell the time. It asks
 /// JavaScript if its `js` feature is on, and panics if it is not.
-#[cfg(all(
-    any(target_arch = "wasm32", target_arch = "wasm64"),
-    target_os = "unknown"
-))]
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 mod clock {
     pub(super) fn now() -> jiff::Timestamp {
         jiff::Timestamp::now()

@@ -230,15 +230,20 @@ pub struct ApiError {
     /// `UNAUTHENTICATED`, but an unknown package as `404` with the reason
     /// `applicationNotFound` and no name.
     pub status_name: Option<String>,
-    /// The entries of the error list in the body, which name what went wrong.
+    /// What names what went wrong: the entries of the error list in the body,
+    /// and after them each `ErrorInfo` among the details of the error.
     pub reasons: Vec<ErrorReason>,
     /// How long to wait before trying again, if the response said: in its
     /// `Retry-After` header, or in a `RetryInfo` among the details of the
     /// error. A time in the past counts as no wait.
     pub retry_after: Option<Duration>,
+    /// Whether `reasons` holds every reason the error gave. It lacks those
+    /// that were not searched for the tokens of the request, and those among
+    /// details this crate cannot read.
+    has_every_reason: bool,
 }
 
-/// One entry of the error list of an [`ApiError`].
+/// One of the [`reasons`](ApiError::reasons) of an [`ApiError`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
@@ -252,14 +257,25 @@ pub struct ErrorReason {
 }
 
 impl ApiError {
-    /// The identifier of the first entry of the error list, if any.
+    /// The identifier of the first of the [`reasons`](Self::reasons) that has
+    /// one, if any.
     pub fn reason(&self) -> Option<&str> {
         self.reasons
             .iter()
             .find_map(|entry| entry.reason.as_deref())
     }
 
+    /// Whether any of the reasons has this identifier.
+    fn gives_reason(&self, reason: &str) -> bool {
+        self.reasons
+            .iter()
+            .any(|entry| entry.reason.as_deref() == Some(reason))
+    }
+
     /// Whether the status is 404 Not Found.
+    ///
+    /// That is not how Google Play answers for a purchase token it never gave
+    /// out: see [`is_invalid_purchase_token`](Self::is_invalid_purchase_token).
     pub fn is_not_found(&self) -> bool {
         self.status == 404
     }
@@ -267,6 +283,49 @@ impl ApiError {
     /// Whether the status is 410 Gone.
     pub fn is_gone(&self) -> bool {
         self.status == 410
+    }
+
+    /// Whether Google Play has no purchase for the app under the purchase
+    /// token of the request, for the error of a request that fetches a
+    /// purchase. Another try would not help: an app that sent the token gets
+    /// nothing for it, and a notification that names it can be dropped.
+    ///
+    /// These errors count, by the [`reasons`](Self::reasons) they give:
+    ///
+    /// - `400` with `invalid`, which came for tokens that were made up.
+    ///   Google's reference calls it `invalidValue`, and lists
+    ///   `purchaseTokenMismatch` for the token of another app. Both count as
+    ///   well.
+    /// - `404` with `unsupportedDocType` or `notFound`, which came for the
+    ///   token of a subscription where that of a one-time product belongs, and
+    ///   the other way round.
+    /// - `410` with `purchaseTokenNoLongerValid` or
+    ///   `subscriptionNoLongerAvailable`, which the reference lists for a
+    ///   purchase that is no longer kept, such as a subscription that expired
+    ///   more than 60 days ago.
+    ///
+    /// Any other error may pass and does not count. Nor does one without a
+    /// reason, one that gives another reason as well, or one with a reason
+    /// that this crate cannot read. So `404` alone does not: with the reason
+    /// `applicationNotFound` it says that the app is not found, which came for
+    /// an app that was just published too, and without any it is the answer of
+    /// a proxy, or of a wrong
+    /// [`base_url`](crate::client::ClientBuilder::base_url).
+    pub fn is_invalid_purchase_token(&self) -> bool {
+        let known: &[&str] = match self.status {
+            400 => &["invalid", "invalidValue", "purchaseTokenMismatch"],
+            404 => &["notFound", "unsupportedDocType"],
+            410 => &[
+                "purchaseTokenNoLongerValid",
+                "subscriptionNoLongerAvailable",
+            ],
+            _ => return false,
+        };
+        let is_known = |entry: &ErrorReason| {
+            let reason = entry.reason.as_deref();
+            reason.is_some_and(|reason| known.contains(&reason))
+        };
+        self.has_every_reason && !self.reasons.is_empty() && self.reasons.iter().all(is_known)
     }
 
     /// Whether Google named the status `ALREADY_EXISTS`: what the request
@@ -288,11 +347,15 @@ impl ApiError {
     }
 
     /// Whether the caller may not do what it asked: Google named the status
-    /// `PERMISSION_DENIED`, or gave the reason `userInsufficientPermission`,
-    /// which is how its reference lists the error for subscriptions. With the
-    /// Google Play Developer API, look at what the Play Console lets the
-    /// service account do: its access to the app, and the permissions the
-    /// method needs.
+    /// `PERMISSION_DENIED`, or gave the reason `permissionDenied` or
+    /// `userInsufficientPermission`. With the Google Play Developer API, look
+    /// at what the Play Console lets the service account do: its access to
+    /// the app, and the permissions the method needs.
+    ///
+    /// `permissionDenied` is what came for an account that was not invited to
+    /// the Play Console, and for one whose permissions did not count yet, both
+    /// times as `401` and without a name. `userInsufficientPermission` is the
+    /// reason Google's reference lists for subscriptions, with `403`.
     ///
     /// A quota that ran out is `RESOURCE_EXHAUSTED` and credentials that
     /// Google cannot tie to a caller are `UNAUTHENTICATED`, which this does
@@ -303,7 +366,8 @@ impl ApiError {
     /// [`reason`](Self::reason) as well.
     pub fn is_permission_denied(&self) -> bool {
         self.status_name.as_deref() == Some("PERMISSION_DENIED")
-            || self.reason() == Some("userInsufficientPermission")
+            || self.gives_reason("permissionDenied")
+            || self.gives_reason("userInsufficientPermission")
     }
 
     /// Whether Google turned the request down with `409 Conflict` and the
@@ -320,7 +384,7 @@ impl ApiError {
     /// [`ALREADY_EXISTS`](Self::is_already_exists). The reason is the one the
     /// client keeps, as for [`is_already_exists`](Self::is_already_exists).
     pub fn is_concurrent_update(&self) -> bool {
-        self.status == 409 && self.reason() == Some("concurrentUpdate")
+        self.status == 409 && self.gives_reason("concurrentUpdate")
     }
 
     /// Whether the same request may succeed later: the status is 429 Too Many
@@ -372,12 +436,17 @@ impl ApiError {
                 status_name: None,
                 reasons: Vec::new(),
                 retry_after,
+                has_every_reason: false,
             };
         };
         let message = blotter.blot(&error.message.unwrap_or_default());
         let status_name = blotter.blot_whole(error.status);
+        // The error list goes first: its reasons are the ones Google's
+        // reference of the API names.
+        let infos = error_infos(body);
+        let mut has_every_reason = infos.is_some();
         let mut reasons = Vec::new();
-        for entry in error.errors {
+        for entry in error.errors.into_iter().chain(infos.into_iter().flatten()) {
             let entry = ErrorReason {
                 domain: blotter.blot_whole(entry.domain),
                 reason: blotter.blot_whole(entry.reason),
@@ -386,6 +455,7 @@ impl ApiError {
             // An entry that was not searched to its end is left out, and so
             // are the entries after it.
             if blotter.gave_up() {
+                has_every_reason = false;
                 break;
             }
             reasons.push(entry);
@@ -396,6 +466,7 @@ impl ApiError {
             status_name,
             reasons,
             retry_after,
+            has_every_reason,
         }
     }
 }
@@ -414,36 +485,55 @@ fn retry_after_header(value: &str, now: Timestamp) -> Option<Duration> {
     Some(Duration::try_from(at.duration_since(now)).unwrap_or(Duration::ZERO))
 }
 
-/// The `retryDelay` of the first `RetryInfo` among the details of an error in
-/// Google's format, such as `"1.5s"`.
+/// The details of an error in Google's format, read for what an `ErrorInfo`
+/// names if `NAMES`, and for how long a `RetryInfo` says to wait if not. An
+/// error can come without any. `None` stands for details that this crate
+/// cannot read.
 ///
 /// The details are read apart from the rest of the error, so that details
 /// this crate cannot read leave the rest of the error as it would be
 /// without them. An entry of another shape, or members of other types or
-/// with values of any kind, do not keep a `RetryInfo` from being read.
+/// with values of any kind, do not keep the other entries from being read.
 ///
-/// What `serde_json` cannot hold at all ends the search without a wait: a
-/// number too large for an `f64` as an entry, or as the type or the delay
-/// of one. Getting past it would take the `raw_value` feature of
-/// `serde_json`, which changes how every `serde_json::Value` in a program
-/// is read, so the crate does without it.
-fn retry_delay(body: &[u8], blotter: &mut Blotter<'_>) -> Option<Duration> {
-    const RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
-
+/// What `serde_json` cannot hold at all does: a number too large for an `f64`
+/// as an entry, or as one of the members that are read. The names and the wait
+/// are each read on their own, so that such a number in the one does not cost
+/// the other. Getting past it would take the `raw_value` feature of
+/// `serde_json`, which changes how every `serde_json::Value` in a program is
+/// read, so the crate does without it.
+fn details<const NAMES: bool>(body: &[u8]) -> Option<Vec<Detail<NAMES>>> {
     #[derive(Deserialize)]
-    struct Envelope {
-        error: Details,
+    struct Envelope<const NAMES: bool> {
+        error: Details<NAMES>,
     }
 
     #[derive(Deserialize)]
-    struct Details {
-        #[serde(default)]
-        details: Vec<Detail>,
+    struct Details<const NAMES: bool> {
+        details: Option<Vec<Detail<NAMES>>>,
     }
 
     let Envelope { error } = serde_json::from_slice(body).ok()?;
-    let delay = error
-        .details
+    Some(error.details.unwrap_or_default())
+}
+
+/// What each `ErrorInfo` among the [`details`] of an error names. One whose
+/// reason is not a string, or stands before the type, is there without it.
+fn error_infos(body: &[u8]) -> Option<impl Iterator<Item = ErrorReason>> {
+    let infos = details::<true>(body)?
+        .into_iter()
+        .filter(|detail| detail.kind.as_deref() == Some(ERROR_INFO))
+        .map(|detail| ErrorReason {
+            domain: detail.domain,
+            reason: detail.reason,
+            message: None,
+        });
+    Some(infos)
+}
+
+/// The `retryDelay` of the first `RetryInfo` among the details of an error,
+/// such as `"1.5s"`.
+fn retry_delay(body: &[u8], blotter: &mut Blotter<'_>) -> Option<Duration> {
+    let delay = details::<false>(body)?
         .into_iter()
         .find(|detail| detail.kind.as_deref() == Some(RETRY_INFO))?
         .retry_delay?;
@@ -463,35 +553,49 @@ fn retry_delay(body: &[u8], blotter: &mut Blotter<'_>) -> Option<Duration> {
     Some(Duration::new(seconds.parse().ok()?, nanos))
 }
 
-/// One entry of the details of an error: its type and its delay, where they
-/// are strings. An entry that is not an object has neither.
+/// The type of the detail that says when to try again.
+const RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
+/// The type of the detail that names what went wrong.
+const ERROR_INFO: &str = "type.googleapis.com/google.rpc.ErrorInfo";
+
+/// One entry of the details of an error: its type and the members this crate
+/// reads, where they are strings. An entry that is not an object has none.
+///
+/// The members are `domain` and `reason` if `NAMES`, and `retryDelay` if not.
+/// The two are read once the type says that they are those of an `ErrorInfo`.
+/// Google writes the type first.
 #[derive(Default)]
-struct Detail {
+struct Detail<const NAMES: bool> {
     kind: Option<String>,
     retry_delay: Option<String>,
+    domain: Option<String>,
+    reason: Option<String>,
 }
 
-impl<'de> Deserialize<'de> for Detail {
+impl<'de, const NAMES: bool> Deserialize<'de> for Detail<NAMES> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(DetailVisitor)
     }
 }
 
-struct DetailVisitor;
+struct DetailVisitor<const NAMES: bool>;
 
-impl<'de> serde::de::Visitor<'de> for DetailVisitor {
-    type Value = Detail;
+impl<'de, const NAMES: bool> serde::de::Visitor<'de> for DetailVisitor<NAMES> {
+    type Value = Detail<NAMES>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("an entry of the details of an error")
     }
 
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Detail, A::Error> {
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut detail = Detail::default();
         while let Some(key) = map.next_key::<String>()? {
+            let names = NAMES && detail.kind.as_deref() == Some(ERROR_INFO);
             match key.as_str() {
                 "@type" => detail.kind = map.next_value::<Text>()?.0,
-                "retryDelay" => detail.retry_delay = map.next_value::<Text>()?.0,
+                "retryDelay" if !NAMES => detail.retry_delay = map.next_value::<Text>()?.0,
+                "domain" if names => detail.domain = map.next_value::<Text>()?.0,
+                "reason" if names => detail.reason = map.next_value::<Text>()?.0,
                 _ => {
                     map.next_value::<serde::de::IgnoredAny>()?;
                 }
@@ -500,32 +604,32 @@ impl<'de> serde::de::Visitor<'de> for DetailVisitor {
         Ok(detail)
     }
 
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Detail, A::Error> {
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
         Ok(Detail::default())
     }
 
-    fn visit_bool<E>(self, _: bool) -> Result<Detail, E> {
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
         Ok(Detail::default())
     }
 
-    fn visit_i64<E>(self, _: i64) -> Result<Detail, E> {
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
         Ok(Detail::default())
     }
 
-    fn visit_u64<E>(self, _: u64) -> Result<Detail, E> {
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
         Ok(Detail::default())
     }
 
-    fn visit_f64<E>(self, _: f64) -> Result<Detail, E> {
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
         Ok(Detail::default())
     }
 
-    fn visit_str<E>(self, _: &str) -> Result<Detail, E> {
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
         Ok(Detail::default())
     }
 
-    fn visit_unit<E>(self) -> Result<Detail, E> {
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
         Ok(Detail::default())
     }
 }
@@ -1026,6 +1130,52 @@ mod tests {
         let error = error_of(body, None, "PURCH4SE");
 
         assert_eq!(error.retry_after, Some(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn a_domain_or_reason_of_another_detail_costs_nothing() {
+        for other in [
+            r#"{"@type":"type.googleapis.com/google.rpc.Help","domain":1e400}"#,
+            r#"{"@type":"type.googleapis.com/google.rpc.Help","reason":1e400}"#,
+            r#"{"reason":1e400,"@type":"type.googleapis.com/google.rpc.Help"}"#,
+            r#"{"domain":1e400,"reason":1e400}"#,
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":429,"details":[
+                    {other},
+                    {{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}},
+                    {{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3s"}}
+                ]}}}}"#
+            );
+
+            let error = error_of(&body, None, "PURCH4SE");
+
+            assert_eq!(error.retry_after, Some(Duration::from_secs(3)), "{other}");
+            assert_eq!(error.reason(), Some("RATE_LIMIT_EXCEEDED"), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_number_serde_json_cannot_hold_in_the_names_or_the_wait_costs_only_those() {
+        let error = |names: &str, delay: &str| {
+            let body = format!(
+                r#"{{"error":{{"code":429,"details":[
+                    {{"@type":"type.googleapis.com/google.rpc.ErrorInfo",{names}}},
+                    {{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":{delay}}}
+                ]}}}}"#
+            );
+            error_of(&body, None, "PURCH4SE")
+        };
+
+        for names in [r#""domain":1e400"#, r#""reason":1e400"#] {
+            let error = error(names, r#""3s""#);
+            assert_eq!(error.retry_after, Some(Duration::from_secs(3)), "{names}");
+            assert!(error.reasons.is_empty(), "{names}");
+        }
+
+        let error = error(r#""reason":"RATE_LIMIT_EXCEEDED""#, "1e400");
+        assert_eq!(error.retry_after, None);
+        assert_eq!(error.reason(), Some("RATE_LIMIT_EXCEEDED"));
     }
 
     #[test]

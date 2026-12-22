@@ -73,6 +73,23 @@
 //! re-exported here, so a caller needs `jiff` in their own dependencies only
 //! for what goes beyond it.
 //!
+//! # Testing your code
+//!
+//! The purchase and order types have public fields and a default, so a test
+//! can make the purchase it needs:
+//!
+//! ```
+//! use google_play_billing::purchases::{SubscriptionPurchaseV2, SubscriptionState};
+//!
+//! let mut purchase = SubscriptionPurchaseV2::default();
+//! purchase.subscription_state = SubscriptionState::OnHold;
+//! assert!(!purchase.grants_access());
+//! ```
+//!
+//! A notification comes from its JSON, as from Google Play. The client takes
+//! its answers from a mock server or from a transport of your own: see
+//! `ClientBuilder::base_url` and `Transport`.
+//!
 //! # Features
 //!
 //! - `client`: the HTTP client. It sends its requests through a transport,
@@ -91,7 +108,8 @@
 //!   token. Turns `client` on.
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
-//! That half also builds for `wasm32-unknown-unknown`. With `client` alone
+//! That half also builds for `wasm32-unknown-unknown`. The standard library has
+//! no clock there, so use the methods that take the time. With `client` alone
 //! the crate has no TLS stack either, and a client starts from
 //! `Client::with_transport`, which hands it the transport it sends through.
 //!
@@ -108,6 +126,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+mod conceal;
 pub mod external_transactions;
 pub mod orders;
 pub mod purchases;

@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+This release follows a round of test purchases on an Android device, in which
+0.2.12 read every answer and every notification that Google Play sent. What
+Google Play does and its reference does not say is in the documentation now.
+Code written for 0.2.12 builds without a change. What is new about the `Debug`
+output and the checks of the arguments shows when it runs.
+
+### Added
+
+- `ApiError::is_invalid_purchase_token` tells that Google Play has no purchase
+  under a purchase token. For a token that was made up it answers `400`, not
+  `404`.
+- `SubscriptionPurchaseV2::grants_access_to` tells whether a subscription gives
+  the user one product. `grants_access` is true for a purchase of any of them.
+  It reads the clock, so it is not there on `wasm32-unknown-unknown`.
+- `ApiError::reasons` also holds what an `ErrorInfo` among the details of an
+  error names, after the entries of the error list.
+
+### Changed
+
+- The `Debug` output of a purchase, an order, a notification and the requests
+  about them leaves out purchase tokens, refund tokens, external transaction
+  tokens, account and profile IDs, the values of the attributes of a Pub/Sub
+  message, and the name, email, IP address and address of the buyer, but for the
+  country. It still shows which of them are there. The fields and the serialized
+  form hold them as before.
+- `ApiError::is_permission_denied` also counts the reason `permissionDenied`,
+  which Google Play gives with `401` and no name for an account that the Play
+  Console does not let do what it asked. It was false for those before.
+- `ApiError::is_concurrent_update` and `is_permission_denied` look at every
+  reason Google gives, not at the first alone, and so does `is_retryable`.
+- `Orders::batch_get` refuses more than 1000 order IDs and an ID given twice,
+  the calls for offer targeting an empty offer ID, and `acknowledge_with` an ID
+  longer than 64 characters, before anything is sent. Google Play takes none of
+  them.
+- After a fetch of Google's keys that ran into the time limit, `PushVerifier`
+  fails the pushes of the next ten seconds that need the keys at once. Before,
+  each of them waited as long as that fetch had.
+- The examples say what to do with voided purchases and refund reviews, and
+  acknowledge a subscription. The documentation of `TokenSource` shows how to
+  use Workload Identity Federation.
+- The documentation lists what Google Play answers to wrong and repeated
+  requests, and says which refunds and revocations come with a notification or
+  a voided purchase.
+
+### Fixed
+
+- The push endpoint example drops a notification whose purchase token was made
+  up. It asked Pub/Sub to send it again each time.
+- `SubscriptionPurchaseV2::paused_state_context` was documented as present only
+  while the subscription is paused. It is there from the moment the user asks
+  for the pause.
+
 ## [0.2.12] - 2026-12-22
 
 ### Added
@@ -323,7 +377,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.12...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.12...v0.3.0
 [0.2.12]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.9...v0.2.10

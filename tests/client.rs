@@ -985,6 +985,9 @@ async fn tells_an_error_for_what_the_caller_may_not_do_by_its_name() {
 async fn tells_errors_without_a_name_by_the_reasons_of_googles_reference() {
     for (status, reason, denied, concurrent) in [
         (403, "userInsufficientPermission", true, false),
+        // How Google Play answers an account the Play Console does not let do
+        // what it asked.
+        (401, "permissionDenied", true, false),
         (409, "concurrentUpdate", false, true),
         // The status alone does not count, nor a concurrent update without
         // the status that says the request was turned down.
@@ -1009,6 +1012,125 @@ async fn tells_errors_without_a_name_by_the_reasons_of_googles_reference() {
         assert_eq!(api.is_permission_denied(), denied, "{status} {reason}");
         assert_eq!(api.is_concurrent_update(), concurrent, "{status} {reason}");
         assert_eq!(api.is_retryable(), concurrent, "{status} {reason}");
+    }
+}
+
+#[tokio::test]
+async fn tells_an_error_for_a_token_google_play_has_no_purchase_for() {
+    for (status, reason, invalid) in [
+        // How Google Play answers a made-up token, and the names its reference
+        // has for a token that is not one of the app's.
+        (400, Some("invalid"), true),
+        (400, Some("invalidValue"), true),
+        (400, Some("purchaseTokenMismatch"), true),
+        // The token of a purchase of the other kind.
+        (404, Some("notFound"), true),
+        (404, Some("unsupportedDocType"), true),
+        // A purchase that is no longer kept.
+        (410, Some("purchaseTokenNoLongerValid"), true),
+        (410, Some("subscriptionNoLongerAvailable"), true),
+        (410, Some("subscriptionExpired"), false),
+        // Nothing that Google Play says.
+        (404, None, false),
+        (410, None, false),
+        // The app is what was not found, or the request was wrong in some
+        // other way.
+        (404, Some("applicationNotFound"), false),
+        (400, Some("productNotOwnedByUser"), false),
+        (400, Some("required"), false),
+        (400, None, false),
+        // These say nothing of the token, whatever reason comes with them.
+        (401, Some("permissionDenied"), false),
+        (403, Some("invalid"), false),
+        (409, Some("concurrentUpdate"), false),
+        (500, None, false),
+    ] {
+        let mut error = json!({ "code": status, "message": "Refused." });
+        if let Some(reason) = reason {
+            error["errors"] = json!([{ "domain": "androidpublisher", "reason": reason }]);
+        }
+        let body = json!({ "error": error });
+        let server = server_answering(status, &body.to_string()).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(
+            api.is_invalid_purchase_token(),
+            invalid,
+            "{status} {reason:?}"
+        );
+    }
+
+    for (token, body) in [
+        // A wrong path at Google.
+        (
+            "PURCHASE_TOKEN",
+            "<!DOCTYPE html><title>Error 404 (Not Found)!!1</title>",
+        ),
+        // A name and no reason.
+        (
+            "PURCHASE_TOKEN",
+            r#"{"error":{"code":404,"message":"Refused.","status":"NOT_FOUND"}}"#,
+        ),
+        // The app as well.
+        (
+            "PURCHASE_TOKEN",
+            r#"{"error":{"code":404,"message":"Refused.","errors":[{"reason":"notFound"},{"reason":"applicationNotFound"}]}}"#,
+        ),
+        // An `ErrorInfo` as well, whose reason the client does not read: it
+        // stands before the type, or next to a number `serde_json` cannot hold.
+        (
+            "PURCHASE_TOKEN",
+            r#"{"error":{"code":404,"message":"Refused.","errors":[{"reason":"notFound"}],"details":[{"reason":"APPLICATION_NOT_FOUND","@type":"type.googleapis.com/google.rpc.ErrorInfo"}]}}"#,
+        ),
+        (
+            "PURCHASE_TOKEN",
+            r#"{"error":{"code":404,"message":"Refused.","errors":[{"reason":"notFound"}],"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"applicationNotFound","domain":1e400}]}}"#,
+        ),
+        // A reason that the client blots, because it spells the token.
+        (
+            "app",
+            r#"{"error":{"code":404,"message":"Refused.","status":"NOT_FOUND","errors":[{"reason":"applicationNotFound"},{"reason":"notFound"}]}}"#,
+        ),
+    ] {
+        let server = server_answering(404, body).await;
+        let client = client_for(server.uri());
+
+        let error = client.app(PACKAGE).products().get(token).await.unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert!(api.is_not_found(), "{body}");
+        assert!(!api.is_invalid_purchase_token(), "{body}");
+    }
+
+    // Details that name nothing else take nothing from what the reason says.
+    for details in [
+        "null",
+        "[]",
+        r#"["a text", 1e40, {"@type":"type.googleapis.com/google.rpc.Help","links":[1e400]}]"#,
+    ] {
+        let body = format!(
+            r#"{{"error":{{"code":404,"message":"Refused.","errors":[{{"reason":"notFound"}}],"details":{details}}}}}"#
+        );
+        let server = server_answering(404, &body).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .products()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert!(api.is_invalid_purchase_token(), "{body}");
     }
 }
 
@@ -1447,6 +1569,11 @@ async fn error_does_not_reveal_a_purchase_token_the_server_echoes() {
                     "message": format!("bad token {every_byte_encoded}"),
                     "domain": format!("domain {token}"),
                     "reason": "reason S3CR3T%2fT0K3N%20VALUE"
+                }],
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "domain": format!("domain {every_byte_encoded}"),
+                    "reason": format!("reason {token}")
                 }]
             }
         })
@@ -1493,6 +1620,11 @@ async fn error_does_not_reveal_an_access_token_the_server_echoes() {
                     "message": format!("bad credentials {access_token}"),
                     "domain": format!("domain {access_token}"),
                     "reason": "reason ya29.S3CR3T%2fACC3SS"
+                }],
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "domain": "domain ya29.S3CR3T%2FACC3SS",
+                    "reason": format!("reason {access_token}")
                 }]
             }
         })
@@ -1663,6 +1795,38 @@ async fn error_leaves_out_a_reason_that_was_not_searched() {
         error.to_string(),
         "Google Play Developer API answered 503: The service is currently unavailable."
     );
+}
+
+#[tokio::test]
+async fn error_with_a_reason_that_was_not_searched_says_nothing_of_the_token() {
+    // The search is given up in the second entry. The first one alone would
+    // say that there is no such purchase.
+    let token = format!("{}B", "A".repeat(1023));
+    let body = json!({
+        "error": {
+            "code": 404,
+            "message": "Refused.",
+            "errors": [
+                { "reason": "notFound" },
+                { "domain": "A".repeat(1024), "reason": "applicationNotFound" }
+            ]
+        }
+    })
+    .to_string();
+    let server = server_answering(404, &body).await;
+    let client = client_for(server.uri());
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get(&token)
+        .await
+        .unwrap_err();
+
+    let api = error.as_api_error().expect("an API error");
+    assert_eq!(api.reason(), Some("notFound"));
+    assert_eq!(api.reasons.len(), 1);
+    assert!(!api.is_invalid_purchase_token());
 }
 
 #[tokio::test]
@@ -2690,5 +2854,138 @@ mod service_account_key {
             all_text(&error).contains("failed to read the service account key file"),
             "{error:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn refuses_what_google_play_documents_it_does_not_take() {
+    let server = MockServer::start().await;
+    let client = client_for(server.uri());
+    let app = client.app(PACKAGE);
+
+    let ids: Vec<String> = (0..1001).map(|n| format!("GPA.{n}")).collect();
+    for (ids, complaint) in [
+        (&ids[..], "more than 1000 order IDs were given"),
+        (
+            &["GPA.1".to_owned(), "GPA.1".to_owned()][..],
+            "an order ID was given twice",
+        ),
+    ] {
+        let error = app.orders().batch_get(ids).await.unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidArgument(text) if text == complaint),
+            "{error:?}"
+        );
+    }
+    for error in [
+        app.subscriptions()
+            .activate_offer_targeting("PURCHASE_TOKEN", "")
+            .await,
+        app.subscriptions()
+            .deactivate_offer_targeting("PURCHASE_TOKEN", "")
+            .await,
+    ] {
+        let error = error.unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidArgument("the offer ID is empty")),
+            "{error:?}"
+        );
+    }
+    let too_long = "x".repeat(65);
+    let mut profile = ExternalAccountIds::new("user-1");
+    profile.obfuscated_profile_id = Some(too_long.clone());
+    for ids in [ExternalAccountIds::new(too_long), profile] {
+        let request = SubscriptionPurchasesAcknowledgeRequest::new(ids);
+        let error = app
+            .subscriptions()
+            .acknowledge_with("premium", "PURCHASE_TOKEN", &request)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn takes_as_much_as_google_play_documents() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .mount(&server)
+        .await;
+    let client = client_for(server.uri());
+    let app = client.app(PACKAGE);
+    let ids: Vec<String> = (0..1000).map(|n| format!("GPA.{n}")).collect();
+    app.orders().batch_get(&ids).await.unwrap();
+    let request =
+        SubscriptionPurchasesAcknowledgeRequest::new(ExternalAccountIds::new("ü".repeat(64)));
+    app.subscriptions()
+        .acknowledge_with("premium", "PURCHASE_TOKEN", &request)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reads_every_reason_google_gives() {
+    let info = json!({
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "SERVICE_DISABLED",
+        "domain": "googleapis.com",
+        "metadata": { "service": "androidpublisher.googleapis.com" },
+    });
+    let help = json!({ "@type": "type.googleapis.com/google.rpc.Help", "links": [] });
+    let named = |reason: &str| json!({ "domain": "androidpublisher", "reason": reason });
+    for (status, errors, details, first, reasons, concurrent, denied) in [
+        (
+            403,
+            vec![],
+            vec![info.clone()],
+            "SERVICE_DISABLED",
+            1,
+            false,
+            false,
+        ),
+        (
+            403,
+            vec![named("forbidden")],
+            vec![help, info.clone()],
+            "forbidden",
+            2,
+            false,
+            false,
+        ),
+        (
+            409,
+            vec![named("conflict"), named("concurrentUpdate")],
+            vec![],
+            "conflict",
+            2,
+            true,
+            false,
+        ),
+        (
+            403,
+            vec![named("forbidden"), named("userInsufficientPermission")],
+            vec![],
+            "forbidden",
+            2,
+            false,
+            true,
+        ),
+    ] {
+        let body = json!({ "error": { "code": status, "message": "Refused.", "errors": errors, "details": details } });
+        let server = server_answering(status, &body.to_string()).await;
+        let error = client_for(server.uri())
+            .app(PACKAGE)
+            .subscriptions()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(api.reason(), Some(first));
+        assert_eq!(api.reasons.len(), reasons, "{api:?}");
+        assert_eq!(api.is_concurrent_update(), concurrent, "{api:?}");
+        assert_eq!(api.is_retryable(), concurrent, "{api:?}");
+        assert_eq!(api.is_permission_denied(), denied, "{api:?}");
     }
 }

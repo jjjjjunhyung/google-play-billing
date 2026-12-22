@@ -50,7 +50,8 @@
 //!
 //! An error that [`ApiError::is_permission_denied`] tells means the Play
 //! Console does not let the account do what it asked: give it access to the
-//! app, and the permissions the method needs.
+//! app, and the permissions the method needs. Google Play can take a while to
+//! go by what was changed there: some twenty minutes when it was tried.
 //!
 //! # Answers as Google sent them
 //!
@@ -147,7 +148,8 @@
 //! wrong. A method that changes something may have been carried out by a
 //! request that failed, unless [`Error::is_connect`] says it was not sent, or
 //! [`ApiError::is_concurrent_update`] that Google turned it down for another
-//! change of the purchase under way.
+//! change of the purchase under way. What a request does that is sent again is
+//! in the table below.
 //!
 //! Redirects are not followed, so that the purchase token in the request
 //! path is not passed on to another server. A redirect comes back as an
@@ -158,6 +160,32 @@
 //! [`ClientBuilder::timeout`] say otherwise. A limit ends a wait only where
 //! the future gives control back: a token source or a transport that blocks
 //! its thread is not cut short.
+//!
+//! ## What Google Play answers
+//!
+//! Google Play gave these answers in December 2026, for purchases made with a
+//! test card. Google's reference lists more errors, and some of these under
+//! another name:
+//!
+//! | Request | Answer |
+//! | --- | --- |
+//! | Fetch a purchase by a made-up token | `400`, `invalid` |
+//! | Fetch a one-time product by the token of a subscription | `404`, `unsupportedDocType` |
+//! | Fetch a subscription by the token of a one-time product | `404`, `notFound` |
+//! | Anything, for an account not invited in the Play Console, or invited minutes ago | `401`, `permissionDenied` |
+//! | Acknowledge a subscription again | Success |
+//! | Acknowledge or consume a purchase that was refunded or has ended, or with the ID of another product | `400`, `productNotOwnedByUser` |
+//! | Cancel a subscription that has ended | Success |
+//! | Refund an order again, with or without revoking | Success, and nothing more is refunded |
+//! | Revoke or defer a subscription that has ended | `400`, `subscriptionExpired` or `failedPrecondition` |
+//! | Defer a subscription with the `etag` it had before a change | `400`, `failedPrecondition` |
+//! | Defer a subscription twice at the same time | `409`, `concurrentUpdate`, for one of the two |
+//!
+//! So a refund, a revocation, a deferral with the same `etag`, or the
+//! acknowledgement of a subscription is not carried out twice when it is sent
+//! again. [`ApiError::is_invalid_purchase_token`] tells the first three rows,
+//! [`ApiError::is_permission_denied`] the fourth, and
+//! [`ApiError::is_concurrent_update`] the last.
 
 mod auth;
 mod call;
@@ -202,6 +230,7 @@ pub(crate) mod trace {
 }
 mod transport;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -238,8 +267,8 @@ use crate::external_transactions::{ExternalTransaction, RefundExternalTransactio
 use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
     CancelPlanTransitionRequest, CancellationContext, DeferSubscriptionPurchaseResponse,
-    DeferralContext, ProductPurchaseV2, RevocationContext, SchedulePlanTransitionRequest,
-    SchedulePlanTransitionResponse, SubscriptionPurchaseV2,
+    DeferralContext, ExternalAccountIds, ProductPurchaseV2, RevocationContext,
+    SchedulePlanTransitionRequest, SchedulePlanTransitionResponse, SubscriptionPurchaseV2,
     SubscriptionPurchasesAcknowledgeRequest, VoidedPurchasesListResponse,
 };
 
@@ -524,8 +553,9 @@ impl ClientBuilder {
     /// gcloud configuration is tried, then the metadata server, then the
     /// `gcloud` tool.
     ///
-    /// For credentials this does not cover, get the access token yourself and
-    /// pass a [`TokenSource`] to [`token_source`](Self::token_source).
+    /// For credentials this does not cover, such as those of Workload
+    /// Identity Federation, pass a [`TokenSource`] to
+    /// [`token_source`](Self::token_source).
     ///
     /// # Errors
     ///
@@ -723,6 +753,31 @@ impl Argument {
     }
 }
 
+/// The most orders Google Play looks up in one request.
+const MOST_ORDER_IDS: usize = 1000;
+
+/// The most characters Google Play takes for an account ID or a profile ID.
+const LONGEST_ACCOUNT_ID: usize = 64;
+
+/// Refuses IDs longer than Google Play takes.
+fn check_account_ids(ids: &ExternalAccountIds) -> Result<(), Error> {
+    let too_long = |id: &Option<String>| {
+        id.as_ref()
+            .is_some_and(|id| id.chars().count() > LONGEST_ACCOUNT_ID)
+    };
+    if too_long(&ids.obfuscated_account_id) {
+        return Err(Error::InvalidArgument(
+            "the obfuscated account ID is longer than 64 characters",
+        ));
+    }
+    if too_long(&ids.obfuscated_profile_id) {
+        return Err(Error::InvalidArgument(
+            "the obfuscated profile ID is longer than 64 characters",
+        ));
+    }
+    Ok(())
+}
+
 /// Adds query parameters to a URL. The values are percent-encoded. A URL
 /// that gets no parameter is left without a `?`.
 fn add_query<'a>(url: &mut Url, parameters: impl IntoIterator<Item = (&'a str, &'a str)>) {
@@ -890,6 +945,9 @@ pub struct Subscriptions<'a> {
 impl<'a> Subscriptions<'a> {
     /// Fetches the state of a subscription purchase
     /// (`purchases.subscriptionsv2.get`).
+    ///
+    /// A token that is not one of a subscription of the app fails with an
+    /// error that [`ApiError::is_invalid_purchase_token`] tells.
     pub fn get(self, purchase_token: &str) -> Call<'a, SubscriptionPurchaseV2> {
         let url = Argument::PurchaseToken
             .check(purchase_token)
@@ -950,9 +1008,12 @@ impl<'a> Subscriptions<'a> {
     /// with the acknowledgement. Google's guide calls that optional:
     /// [`acknowledge`](Self::acknowledge) does without.
     ///
-    /// Google Play takes the IDs for a resubscription only. One that is still
-    /// to be acknowledged has an
-    /// [`out_of_app_purchase_context`](SubscriptionPurchaseV2::out_of_app_purchase_context):
+    /// Google Play takes IDs of up to 64 characters, and for a resubscription
+    /// only. One that is still to be acknowledged has an
+    /// [`out_of_app_purchase_context`](SubscriptionPurchaseV2::out_of_app_purchase_context).
+    /// The acknowledgement takes that away, and the purchase then has the IDs
+    /// you sent as its
+    /// [`external_account_identifiers`](SubscriptionPurchaseV2::external_account_identifiers):
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -990,7 +1051,9 @@ impl<'a> Subscriptions<'a> {
     ///
     /// # Errors
     ///
-    /// Those of [`acknowledge`](Self::acknowledge).
+    /// Those of [`acknowledge`](Self::acknowledge), and
+    /// [`Error::InvalidArgument`] before anything is sent for an account ID or
+    /// a profile ID longer than 64 characters.
     pub async fn acknowledge_with(
         self,
         subscription_id: &str,
@@ -999,6 +1062,9 @@ impl<'a> Subscriptions<'a> {
     ) -> Result<(), Error> {
         Argument::SubscriptionId.check(subscription_id)?;
         Argument::PurchaseToken.check(purchase_token)?;
+        if let Some(ids) = &request.external_account_ids {
+            check_account_ids(ids)?;
+        }
         let body = json_body(request)?;
         let action = format!("{purchase_token}:acknowledge");
         let url = self.app.url(&[
@@ -1066,6 +1132,11 @@ impl<'a> Subscriptions<'a> {
     /// `context` says: in full, for the time that was left, or for one item
     /// of a subscription with add-ons. See [`RevocationContext`].
     ///
+    /// A `SUBSCRIPTION_REVOKED` notification follows. Do not wait for a voided
+    /// purchase: none came for a revocation that refunded the time that was
+    /// left, neither as a notification nor on the
+    /// [list](VoidedPurchases::list).
+    ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
     /// use google_play_billing::purchases::RevocationContext;
@@ -1124,7 +1195,10 @@ impl<'a> Subscriptions<'a> {
     /// nothing.
     ///
     /// If the answer cannot be read, the error does not tell whether the
-    /// deferral took place. Fetch the purchase to see when it expires.
+    /// deferral took place. Fetch the purchase to see when it expires, or send
+    /// the same request again: a deferral changes the `etag` of the purchase,
+    /// and Google Play refuses the one from before, so it is not deferred
+    /// twice.
     pub fn defer(
         self,
         purchase_token: &str,
@@ -1216,11 +1290,11 @@ impl<'a> Subscriptions<'a> {
     ///
     /// [`Error::InvalidArgument`] before anything is sent, for a package name
     /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
-    /// character. [`Error::InvalidArgument`] also, after the access token is
-    /// fetched and before the request goes to Google Play, for a request URL
-    /// that cannot be sent, as one too long for HTTP. Otherwise an
-    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
-    /// request: see [Failures](crate::client#failures).
+    /// character, and for an empty offer ID. [`Error::InvalidArgument`] also,
+    /// after the access token is fetched and before the request goes to Google
+    /// Play, for a request URL that cannot be sent, as one too long for HTTP.
+    /// Otherwise an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as
+    /// for any request: see [Failures](crate::client#failures).
     pub async fn activate_offer_targeting(
         self,
         purchase_token: &str,
@@ -1242,11 +1316,11 @@ impl<'a> Subscriptions<'a> {
     ///
     /// [`Error::InvalidArgument`] before anything is sent, for a package name
     /// or purchase token that is empty, `.` or `..`, or holds an ASCII control
-    /// character. [`Error::InvalidArgument`] also, after the access token is
-    /// fetched and before the request goes to Google Play, for a request URL
-    /// that cannot be sent, as one too long for HTTP. Otherwise an
-    /// [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as for any
-    /// request: see [Failures](crate::client#failures).
+    /// character, and for an empty offer ID. [`Error::InvalidArgument`] also,
+    /// after the access token is fetched and before the request goes to Google
+    /// Play, for a request URL that cannot be sent, as one too long for HTTP.
+    /// Otherwise an [`Error::Auth`], [`Error::Transport`] or [`Error::Api`], as
+    /// for any request: see [Failures](crate::client#failures).
     pub async fn deactivate_offer_targeting(
         self,
         purchase_token: &str,
@@ -1286,6 +1360,9 @@ impl<'a> Subscriptions<'a> {
         action: &str,
     ) -> Result<(), Error> {
         Argument::PurchaseToken.check(purchase_token)?;
+        if offer_id.is_empty() {
+            return Err(Error::InvalidArgument("the offer ID is empty"));
+        }
         let body = json_body(&OfferTargetingRequest { offer_id })?;
         let action = format!("{purchase_token}:{action}");
         let url = self
@@ -1311,6 +1388,9 @@ pub struct Products<'a> {
 impl<'a> Products<'a> {
     /// Fetches the state of a one-time product purchase
     /// (`purchases.productsv2.getproductpurchasev2`).
+    ///
+    /// A token that is not one of a one-time product of the app fails with an
+    /// error that [`ApiError::is_invalid_purchase_token`] tells.
     pub fn get(self, purchase_token: &str) -> Call<'a, ProductPurchaseV2> {
         let url = Argument::PurchaseToken
             .check(purchase_token)
@@ -1398,7 +1478,9 @@ impl<'a> VoidedPurchases<'a> {
     /// Lists the purchases of the app that were voided
     /// (`purchases.voidedpurchases.list`): cancelled, charged back, or
     /// refunded and taken back from the user. A refund that left the user
-    /// what was bought is not on the list.
+    /// what was bought is not on the list, and neither was a subscription
+    /// that was [revoked](Subscriptions::revoke) with a refund of the time it
+    /// had left.
     ///
     /// Google Play lists a voided purchase for 30 days, and a later call
     /// returns it again, so handle each entry once. One call answers one
@@ -1487,6 +1569,10 @@ impl VoidedPurchasesQuery {
     /// The time that counts, here and for [`end_time`](Self::end_time), is
     /// the one at which Google Play recorded the purchase as voided, which
     /// need not be its [`voided_time`](crate::purchases::VoidedPurchase::voided_time).
+    /// A chargeback of a test card was recorded five minutes after its
+    /// `voided_time`, for one. So a list that starts at the time of the one
+    /// before leaves nothing out.
+    ///
     /// Both times go out in whole milliseconds, rounded down, so a start
     /// time that falls between two of them lets in the millisecond it falls
     /// in. Both are ignored when a page token is set.
@@ -1593,9 +1679,10 @@ impl<'a> Orders<'a> {
 
     /// Fetches several orders in one request (`orders.batchGet`).
     ///
-    /// Google Play takes from 1 to 1000 order IDs, all of them different. It
-    /// fails the whole request if one of them is not found or belongs to
-    /// another app.
+    /// Google Play takes from 1 to 1000 order IDs, all of them different. For
+    /// others the call fails with [`Error::InvalidArgument`] before anything
+    /// is sent. Google Play fails the whole request if one of the orders is
+    /// not found or belongs to another app.
     pub fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Call<'a, Vec<Order>> {
         let url = self.batch_get_url(order_ids);
         self.app
@@ -1609,8 +1696,19 @@ impl<'a> Orders<'a> {
         if order_ids.is_empty() {
             return Err(Error::InvalidArgument("no order ID was given"));
         }
-        if order_ids.iter().any(|id| id.as_ref().is_empty()) {
-            return Err(Error::InvalidArgument("the order ID is empty"));
+        if order_ids.len() > MOST_ORDER_IDS {
+            return Err(Error::InvalidArgument(
+                "more than 1000 order IDs were given",
+            ));
+        }
+        let mut seen = HashSet::with_capacity(order_ids.len());
+        for id in order_ids {
+            if id.as_ref().is_empty() {
+                return Err(Error::InvalidArgument("the order ID is empty"));
+            }
+            if !seen.insert(id.as_ref()) {
+                return Err(Error::InvalidArgument("an order ID was given twice"));
+            }
         }
         let mut url = self.app.url(&["orders:batchGet"])?;
         add_query(
@@ -1625,6 +1723,12 @@ impl<'a> Orders<'a> {
     /// The user keeps what was bought. To take that back as well, use
     /// [`refund_and_revoke`](Self::refund_and_revoke). Google Play does not
     /// refund an order that is more than three years old.
+    ///
+    /// Record the refund yourself. When this was tried, Google Play sent no
+    /// notification of it, and did not put it on the list of
+    /// [voided purchases](VoidedPurchases::list). The order says it was
+    /// refunded. The subscription it was for stayed active, but the purchase
+    /// of a one-time product read as cancelled from then on.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -1652,7 +1756,8 @@ impl<'a> Orders<'a> {
     ///
     /// The user loses the subscription or the product at once, and a
     /// subscription takes no further payments. A product the app has
-    /// already consumed is for the app to take back.
+    /// already consumed is for the app to take back. A voided purchase
+    /// notification follows.
     ///
     /// # Errors
     ///
@@ -1674,6 +1779,9 @@ impl<'a> Orders<'a> {
     /// names the order and carries the token the request has to hold, and
     /// expects the answer within 24 hours. It keeps the first answer to a
     /// notification: a later one is accepted and ignored.
+    ///
+    /// The test card that charges back leaves five minutes, and the order was
+    /// refunded then whatever the answer said.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};

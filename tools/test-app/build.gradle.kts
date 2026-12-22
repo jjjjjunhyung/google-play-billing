@@ -19,7 +19,9 @@ android {
 
     defaultConfig {
         applicationId = setting("applicationId") ?: "com.example.billingtest"
-        minSdk = 23
+        // The automatic protection Google Play turns on for a new app asks for
+        // 24 or later.
+        minSdk = 24
         targetSdk = 36
         versionCode = setting("versionCode")?.toInt() ?: 1
         versionName = "1.0"

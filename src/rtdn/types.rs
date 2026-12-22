@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+use crate::conceal::debug_concealing;
 use crate::serde_util::int_enum;
 
 /// A change to a subscription purchase.
 ///
 /// The notification says only that something changed. Fetch the purchase with
 /// [`purchase_token`](Self::purchase_token) to learn its current state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SubscriptionNotification {
@@ -24,6 +25,15 @@ pub struct SubscriptionNotification {
     /// The line items of the purchase are the reliable source of product IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
+}
+
+debug_concealing! {
+SubscriptionNotification {
+    version,
+    notification_type,
+    purchase_token => "[purchase token]",
+    subscription_id,
+}
 }
 
 int_enum! {
@@ -73,7 +83,7 @@ int_enum! {
 /// A change to a one-time product purchase.
 ///
 /// Sent only when one-time product notifications are turned on for the app.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct OneTimeProductNotification {
@@ -88,6 +98,15 @@ pub struct OneTimeProductNotification {
     /// Product ID of the one-time product.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
+}
+
+debug_concealing! {
+OneTimeProductNotification {
+    version,
+    notification_type,
+    purchase_token => "[purchase token]",
+    sku,
+}
 }
 
 int_enum! {
@@ -109,7 +128,7 @@ int_enum! {
 }
 
 /// A purchase that was voided, for example by a refund or a chargeback.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct VoidedPurchaseNotification {
@@ -124,6 +143,15 @@ pub struct VoidedPurchaseNotification {
     /// Whether the whole purchase or part of its quantity was voided.
     #[serde(default)]
     pub refund_type: VoidedRefundType,
+}
+
+debug_concealing! {
+VoidedPurchaseNotification {
+    purchase_token => "[purchase token]",
+    order_id,
+    product_type,
+    refund_type,
+}
 }
 
 int_enum! {
@@ -150,7 +178,7 @@ int_enum! {
 ///
 /// Google expects a refund suggestion within 24 hours, sent with the order
 /// review-refund API and [`pending_refund_token`](Self::pending_refund_token).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PendingRefundReviewNotification {
@@ -171,6 +199,17 @@ pub struct PendingRefundReviewNotification {
     /// Obfuscated profile ID the app supplied when the purchase was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obfuscated_profile_id: Option<String>,
+}
+
+debug_concealing! {
+PendingRefundReviewNotification {
+    version,
+    pending_refund_token => "[refund token]",
+    order_id,
+    refund_reason,
+    obfuscated_account_id => "[account ID]",
+    obfuscated_profile_id => "[profile ID]",
+}
 }
 
 int_enum! {

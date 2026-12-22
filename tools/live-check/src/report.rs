@@ -51,6 +51,15 @@ const NOTIFICATION_MEMBERS: &[&str] = &[
     "testNotification.version",
 ];
 
+/// Members that Google still sends and no longer documents, each with the
+/// member that took its place: the answer and the two paths. They are noted
+/// and are no findings.
+const RETIRED: &[(&str, &str, &str)] = &[(
+    SUBSCRIPTION,
+    "latestOrderId",
+    "lineItems[].latestSuccessfulOrderId",
+)];
+
 const SUBSCRIPTION: &str = "purchases.subscriptionsv2.get";
 const PRODUCT: &str = "purchases.productsv2.getproductpurchasev2";
 const ORDER: &str = "orders.get";
@@ -258,6 +267,7 @@ pub struct Report {
     notifications: BTreeMap<String, u32>,
     seen: BTreeMap<&'static str, BTreeSet<String>>,
     added: BTreeSet<String>,
+    retired: BTreeSet<&'static str>,
 }
 
 impl Report {
@@ -345,6 +355,17 @@ impl Report {
         let members = paths(original);
         let mut strangers: BTreeMap<&str, u32> = BTreeMap::new();
         for path in &members {
+            let retired = RETIRED
+                .iter()
+                .find(|(answer, member, _)| *answer == what && member == path);
+            if let Some((_, member, instead)) = retired {
+                if self.retired.insert(member) {
+                    self.say(format!(
+                        "  note  {what}: the answer still has `{member}`, for which Google documents `{instead}` now"
+                    ));
+                }
+                continue;
+            }
             let (above, known) = documented_part(what, path);
             let parent = path.rsplit_once('.').map_or("", |(parent, _)| parent);
             if !known && parent == above {
@@ -504,6 +525,21 @@ mod tests {
         for line in report.lines() {
             assert!(!line.contains("New"), "{line}");
         }
+    }
+
+    #[test]
+    fn a_member_google_no_longer_documents_is_noted_once_and_is_no_finding() {
+        let original = json!({"latestOrderId": "GPA.1", "lineItems": [{"productId": "p"}]});
+        let typed: SubscriptionPurchaseV2 = serde_json::from_value(original.clone()).unwrap();
+        let mut report = Report::default();
+        report.examine(GET, &original, &typed);
+        report.examine(GET, &original, &typed);
+        assert_eq!(report.findings(), [] as [String; 0]);
+        let notes = report
+            .lines()
+            .iter()
+            .filter(|line| line.contains("`latestOrderId`"));
+        assert_eq!(notes.count(), 1);
     }
 
     #[test]

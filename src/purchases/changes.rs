@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::PlanTransitionDetails;
+use crate::conceal::debug_concealing;
 use crate::serde_util::{is_default, string_enum};
 
 /// What Google Play is told with the acknowledgement of a subscription
@@ -22,7 +23,7 @@ use crate::serde_util::{is_default, string_enum};
 /// let request = SubscriptionPurchasesAcknowledgeRequest::new(ids);
 /// assert_eq!(request.developer_payload, None);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct SubscriptionPurchasesAcknowledgeRequest {
@@ -34,6 +35,13 @@ pub struct SubscriptionPurchasesAcknowledgeRequest {
     /// not give it back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub developer_payload: Option<String>,
+}
+
+debug_concealing! {
+SubscriptionPurchasesAcknowledgeRequest {
+    external_account_ids,
+    developer_payload => "[developer payload]",
+}
 }
 
 impl SubscriptionPurchasesAcknowledgeRequest {
@@ -52,7 +60,7 @@ impl SubscriptionPurchasesAcknowledgeRequest {
 /// `setObfuscatedProfileId` when it starts a purchase. An ID has up to 64
 /// characters. Make it with a one-way hash or by encryption: Google blocks
 /// purchases whose IDs hold personal data, such as an email address in clear.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct ExternalAccountIds {
@@ -63,6 +71,13 @@ pub struct ExternalAccountIds {
     /// can have several.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub obfuscated_profile_id: Option<String>,
+}
+
+debug_concealing! {
+ExternalAccountIds {
+    obfuscated_account_id => "[account ID]",
+    obfuscated_profile_id => "[profile ID]",
+}
 }
 
 impl ExternalAccountIds {

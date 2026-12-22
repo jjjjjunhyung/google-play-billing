@@ -9,14 +9,16 @@ use std::time::Duration;
 use base64::Engine as _;
 use google_play_billing::Timestamp;
 use google_play_billing::client::{self, Client, StaticToken, VoidedPurchasesQuery};
-use google_play_billing::orders::{Order, OrderState};
+use google_play_billing::orders::{Order, OrderState, OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
     AcknowledgementState, CancellationContext, CancellationType, ConsumptionState,
-    DeferSubscriptionPurchaseResponse, DeferralContext, ProductPurchaseV2, RevocationContext,
-    SubscriptionPurchaseV2, SubscriptionState, VoidedPurchasesListResponse,
+    DeferSubscriptionPurchaseResponse, DeferralContext, ExternalAccountIdentifiers,
+    ExternalAccountIds, ProductPurchaseV2, RevocationContext, SubscriptionPurchaseV2,
+    SubscriptionPurchasesAcknowledgeRequest, SubscriptionState, VoidedPurchasesListResponse,
 };
 use google_play_billing::rtdn::{
-    DeveloperNotification, Notification, PushEnvelope, VoidedProductType,
+    DeveloperNotification, Notification, PendingRefundReviewNotification, PushEnvelope,
+    VoidedProductType,
 };
 use reqwest::Url;
 use serde::de::DeserializeOwned;
@@ -39,12 +41,28 @@ const VOIDED_LIST: &str = "purchases.voidedpurchases.list";
 const BATCH: usize = 1000;
 /// What is wrong with a subscription that counts deliveries.
 const DEAD_LETTER: &str = "Pub/Sub: the subscription has a dead-letter policy, under which reading the same messages run after run uses up their deliveries, so the run does not read it. Give the checker a pull subscription of its own without such a policy";
+/// What a run says that Ctrl-C ended.
+const STOPPED: &str = "stopped before its time";
 /// A day, which is by how much `act defer` defers.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Runs the checker and returns what it found. The error is a setting that
 /// kept the run from starting.
 pub async fn run(config: Config, mode: Mode) -> Result<Report, String> {
+    run_until(config, mode, std::future::pending()).await
+}
+
+/// Runs the checker, and ends a `watch` before its time once `stop` is done.
+/// The run is brought to its end all the same: it hands its messages back and
+/// sums up what it found.
+pub async fn run_until(
+    config: Config,
+    mode: Mode,
+    stop: impl Future<Output = ()>,
+) -> Result<Report, String> {
+    if config.decline_refunds && !matches!(mode, Mode::Watch(_)) {
+        return Err("GPB_DECLINE_REFUNDS applies to watch alone".to_owned());
+    }
     if matches!(mode, Mode::Act(_)) {
         if config.acknowledge || !config.consume.is_empty() {
             return Err(
@@ -60,7 +78,7 @@ pub async fn run(config: Config, mode: Mode) -> Result<Report, String> {
     let mut session = Session::open(config)?;
     match mode {
         Mode::Inspect => session.inspect().await,
-        Mode::Watch(length) => session.watch(length).await,
+        Mode::Watch(length) => session.watch(length, stop).await,
         Mode::Act(action) => session.act(action).await,
     }
     session.release().await;
@@ -183,32 +201,63 @@ impl Session {
         self.check_voided_purchases().await;
     }
 
-    /// Checks each purchase as its notification arrives, for `length`.
-    async fn watch(&mut self, length: Duration) {
+    /// Checks each purchase as its notification arrives, for `length` or
+    /// until `stop` is done.
+    async fn watch(&mut self, length: Duration, stop: impl Future<Output = ()>) {
         if self.config.pubsub_subscription.is_none() {
             self.report
                 .finding("watch: GPB_PUBSUB_SUBSCRIPTION is not set");
             return;
         }
+        self.look_until(length, stop).await;
+        self.check_voided_purchases().await;
+    }
+
+    async fn look_until(&mut self, length: Duration, stop: impl Future<Output = ()>) {
+        let mut stop = std::pin::pin!(stop);
         self.take_given_tokens();
-        for token in newest_first(&self.subscriptions) {
-            self.look_at_subscription(&token).await;
-        }
-        for token in newest_first(&self.products) {
-            self.look_at_product(&token).await;
+        let given = [
+            (Target::Subscription, newest_first(&self.subscriptions)),
+            (Target::Product, newest_first(&self.products)),
+        ];
+        for (target, tokens) in given {
+            for token in tokens {
+                // The first look is also what has the run listen for Ctrl-C.
+                if is_done(stop.as_mut()).await {
+                    self.report.say(STOPPED);
+                    return;
+                }
+                self.look_at(target, &token).await;
+            }
         }
         let end = Instant::now() + length;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break;
+                return;
             }
             let started = Instant::now();
-            let Ok((received, fresh)) = self.pull(left.min(self.config.pull_wait)).await else {
-                break;
+            let wait = left.min(self.config.pull_wait);
+            // Only the wait for messages is cut short, and no purchase that
+            // is being looked at or changed.
+            let pulled = tokio::select! {
+                biased;
+                () = &mut stop => {
+                    self.report.say(STOPPED);
+                    return;
+                }
+                pulled = self.pull(wait) => pulled,
+            };
+            let Ok((received, fresh)) = pulled else {
+                return;
             };
             let mut touched: Vec<(Target, String)> = Vec::new();
             for notification in &fresh {
+                if let Notification::PendingRefundReview(review) = &notification.payload
+                    && self.config.decline_refunds
+                {
+                    self.decline(review).await;
+                }
                 if let Some(purchase) = purchase_of(notification)
                     && !touched.contains(&purchase)
                 {
@@ -216,10 +265,7 @@ impl Session {
                 }
             }
             for (target, token) in touched {
-                match target {
-                    Target::Subscription => self.look_at_subscription(&token).await,
-                    Target::Product => self.look_at_product(&token).await,
-                }
+                self.look_at(target, &token).await;
             }
             self.check_orders().await;
             // An empty answer can come at once. Do not ask again right away.
@@ -227,7 +273,6 @@ impl Session {
                 tokio::time::sleep(Duration::from_secs(2).min(left)).await;
             }
         }
-        self.check_voided_purchases().await;
     }
 
     /// Changes the purchase whose fingerprint the settings give, and checks
@@ -561,6 +606,13 @@ impl Session {
         }
     }
 
+    async fn look_at(&mut self, target: Target, token: &str) {
+        match target {
+            Target::Subscription => self.look_at_subscription(token).await,
+            Target::Product => self.look_at_product(token).await,
+        }
+    }
+
     /// Fetches a subscription purchase, and acknowledges it if it needs that
     /// and the run is told to.
     async fn look_at_subscription(&mut self, token: &str) {
@@ -588,18 +640,73 @@ impl Session {
             return;
         };
         let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
-        let app = client.app(&package_name);
-        let acknowledged = app.subscriptions().acknowledge(&product_id, token);
-        match bounded(self.config.call_timeout, acknowledged).await {
+        let subscriptions = client.app(&package_name).subscriptions();
+        // The app attaches no IDs to a resubscription made outside of it.
+        // Those of the expired purchase go over to it with the
+        // acknowledgement.
+        let ids = purchase
+            .out_of_app_purchase_context
+            .as_ref()
+            .and_then(|context| context.expired_external_account_identifiers.as_ref())
+            .and_then(account_ids);
+        let acknowledged = match &ids {
+            Some(ids) => {
+                self.report
+                    .say("  acknowledging with the account IDs of the expired purchase");
+                let request = SubscriptionPurchasesAcknowledgeRequest::new(ids.clone());
+                let acknowledged = subscriptions.acknowledge_with(&product_id, token, &request);
+                bounded(self.config.call_timeout, acknowledged).await
+            }
+            None => {
+                let acknowledged = subscriptions.acknowledge(&product_id, token);
+                bounded(self.config.call_timeout, acknowledged).await
+            }
+        };
+        if let Err(error) = acknowledged {
+            self.report.failed(method, &describe(&error));
+            return;
+        }
+        self.report.worked(method);
+        let Ok(after) = self.subscription(token, IfGone::Fail).await else {
+            return;
+        };
+        if after.acknowledgement_state != AcknowledgementState::Acknowledged {
+            let state = constant(&after.acknowledgement_state);
+            self.report
+                .finding(format!("{method}: the purchase is {state} afterwards"));
+        }
+        let attached = after.external_account_identifiers.as_ref();
+        if ids.is_some() && attached.and_then(account_ids) != ids {
+            self.report.finding(format!(
+                "{method}: the purchase does not have the account IDs it was acknowledged with"
+            ));
+        }
+    }
+
+    /// Answers a refund review with the suggestion to decline the refund.
+    async fn decline(&mut self, review: &PendingRefundReviewNotification) {
+        // One pull can bring many reviews.
+        self.renew_leases().await;
+        let method = "orders.reviewrefund";
+        let Some(order_id) = review.order_id.as_deref() else {
+            self.report
+                .finding(format!("{method}: the refund review names no order"));
+            return;
+        };
+        self.orders.push(order_id.to_owned());
+        let request = OrdersReviewRefundRequest::new(
+            review.pending_refund_token.as_str(),
+            RefundPreference::Decline,
+        );
+        let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
+        let answered = client
+            .app(&package_name)
+            .orders()
+            .review_refund(order_id, &request);
+        match bounded(self.config.call_timeout, answered).await {
             Ok(()) => {
                 self.report.worked(method);
-                if let Ok(after) = self.subscription(token, IfGone::Fail).await
-                    && after.acknowledgement_state != AcknowledgementState::Acknowledged
-                {
-                    let state = constant(&after.acknowledgement_state);
-                    self.report
-                        .finding(format!("{method}: the purchase is {state} afterwards"));
-                }
+                self.report.say(format!("{method}  suggested to decline"));
             }
             Err(error) => self.report.failed(method, &describe(&error)),
         }
@@ -696,6 +803,12 @@ impl Session {
             constant(&purchase.acknowledgement_state),
             purchase.line_items.len()
         ));
+        let gives = if purchase.grants_access() {
+            "gives"
+        } else {
+            "does not give"
+        };
+        self.report.say(format!("  the purchase {gives} access"));
         Ok(purchase)
     }
 
@@ -1206,6 +1319,16 @@ pub fn fingerprint(token: &str) -> String {
         .collect()
 }
 
+/// Whether `stop` is done, without waiting for it. It must not be asked again
+/// once it is.
+async fn is_done(stop: impl Future<Output = ()>) -> bool {
+    tokio::select! {
+        biased;
+        () = stop => true,
+        () = std::future::ready(()) => false,
+    }
+}
+
 /// The purchase tokens, the one a notification spoke of last first. The ones
 /// no notification spoke of keep their order, at the end.
 fn newest_first(known: &[Known]) -> Vec<String> {
@@ -1232,6 +1355,17 @@ fn purchase_of(notification: &DeveloperNotification) -> Option<(Target, String)>
         },
         _ => None,
     }
+}
+
+/// The obfuscated IDs of a purchase the way an acknowledgement sends them,
+/// if it has an account ID.
+fn account_ids(identifiers: &ExternalAccountIdentifiers) -> Option<ExternalAccountIds> {
+    let given = |id: &Option<String>| id.clone().filter(|id| !id.is_empty());
+    let ids = ExternalAccountIds::new(given(&identifiers.obfuscated_external_account_id)?);
+    Some(match given(&identifiers.obfuscated_external_profile_id) {
+        Some(profile_id) => ids.with_obfuscated_profile_id(profile_id),
+        None => ids,
+    })
 }
 
 /// What an order says of refunds: its state, the refund of all of it and
@@ -1308,18 +1442,32 @@ async fn bounded<T>(
 }
 
 /// What a call through the crate failed with, in words that hold nothing of
-/// the request or of the answer: the status, with the name and the reason
-/// Google gave if they are ones this checker knows, or the crate's own name
-/// for the error.
+/// the request or of the answer: the status, with the name and the reasons
+/// Google gave if they are ones this checker knows and a count of the others,
+/// or the crate's own name for the error.
 fn describe(refusal: &Refusal) -> String {
     match refusal {
         Refusal::Client(client::Error::Api(api)) => {
             let mut text = format!("HTTP {}", api.status);
             let name = api.status_name.as_deref().and_then(status_name);
-            let reason = api.reason().and_then(reason_name);
-            for part in [name, reason].into_iter().flatten() {
+            let given = || {
+                api.reasons
+                    .iter()
+                    .filter_map(|entry| entry.reason.as_deref())
+            };
+            for part in name.into_iter().chain(given().filter_map(reason_name)) {
                 text.push(' ');
                 text.push_str(part);
+            }
+            // Something Google says and this checker does not know is worth a
+            // look, by a call made by hand.
+            match given()
+                .filter(|reason| reason_name(reason).is_none())
+                .count()
+            {
+                0 => {}
+                1 => text.push_str(" and a reason that is not listed"),
+                more => text.push_str(&format!(" and {more} reasons that are not listed")),
             }
             text
         }
