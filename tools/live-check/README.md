@@ -143,22 +143,22 @@ prints that version first, and the API revision the crate mirrors:
 
 | Case | How to make it | What has to come out | What came | Last tried |
 | --- | --- | --- | --- | --- |
-| Product bought | Test card that always approves | `ONE_TIME_PRODUCT_PURCHASED`, purchased; consumed after `GPB_CONSUME` | As expected | 0.2.12, 2026-12-22 |
+| Product bought | Test card that always approves | `ONE_TIME_PRODUCT_PURCHASED`, purchased; consumed after `GPB_CONSUME` | As expected | 0.3.1, 2026-12-23 |
 | Slow payment, approved | Slow test card that approves | Pending without access, then purchased | As expected. No notification while it is pending | 0.2.12, 2026-12-22 |
 | Slow payment, declined | Slow test card that declines | `ONE_TIME_PRODUCT_CANCELED` | As expected. Not on the list of voided purchases | 0.2.12, 2026-12-22 |
 | Not acknowledged | Leave a purchase alone | Voided after five minutes | As expected, with Google as the source | 0.2.12, 2026-12-22 |
 | Chargeback | Test card that approves, then charges back, with `GPB_DECLINE_REFUNDS=true` | A refund review with its token, and an answer Google Play accepts | As expected. The review came two minutes after the purchase, and the refund five minutes after the review, whatever the answer said | 0.2.12, 2026-12-22 |
-| Subscription bought | `watch` with `GPB_ACKNOWLEDGE=true` | `SUBSCRIPTION_PURCHASED`, active, acknowledged | As expected | 0.2.12, 2026-12-22 |
+| Subscription bought | `watch` with `GPB_ACKNOWLEDGE=true` | `SUBSCRIPTION_PURCHASED`, active, acknowledged | As expected | 0.3.1, 2026-12-23 |
 | Renewed | Wait five minutes | `SUBSCRIPTION_RENEWED`, a later expiry, a new order | As expected | 0.2.12, 2026-12-22 |
-| Payment problem | Change the card to the one that always declines, and back | Grace period with access, hold without, then recovered | As expected. After its sixth renewal a subscription just expires | 0.2.12, 2026-12-22 |
+| Payment problem | Change the card to the one that always declines, and back | Grace period with access, hold without, then recovered | As expected. After its sixth renewal a subscription just expires | 0.3.1, 2026-12-23 |
 | Cancelled and restored | In the Play Store | `SUBSCRIPTION_CANCELED` with access, `SUBSCRIPTION_RESTARTED` | As expected | 0.2.12, 2026-12-22 |
-| Cancelled by the backend | `act cancel` | Cancelled, with access until it expires | As expected. The user can restore it | 0.2.12, 2026-12-22 |
+| Cancelled by the backend | `act cancel` | Cancelled, with access until it expires | As expected. The user can restore it | 0.3.1, 2026-12-23 |
 | Resubscribed | After it expired, in the Play Store | `outOfAppPurchaseContext` until acknowledged, and then the account IDs | As expected, under a new token without a linked one | 0.2.12, 2026-12-22 |
-| Paused | In the Play Store | `SUBSCRIPTION_PAUSED` without access | As expected. `pausedStateContext` is there from the moment the pause is asked for | 0.2.12, 2026-12-22 |
-| Deferred | `act defer` | A later expiry | As expected | 0.2.12, 2026-12-22 |
-| Revoked | `act revoke` | `SUBSCRIPTION_REVOKED`, expired, the refund on the order | As expected. No voided purchase | 0.2.12, 2026-12-22 |
+| Paused | In the Play Store | `SUBSCRIPTION_PAUSED` without access | As expected. `pausedStateContext` is there from the moment the pause is asked for, and `SUBSCRIPTION_RECOVERED` comes when it ends by itself | 0.3.1, 2026-12-23 |
+| Deferred | `act defer` | A later expiry | As expected | 0.3.1, 2026-12-23 |
+| Revoked | `act revoke` | `SUBSCRIPTION_REVOKED`, expired, the refund on the order | As expected. No voided purchase | 0.3.1, 2026-12-23 |
 | Refunded | `act refund` | The refund on the order | As expected. No notification and no voided purchase | 0.2.12, 2026-12-22 |
-| Refunded and revoked | `act refund-and-revoke` | A voided purchase, the refund on the order | As expected | 0.2.12, 2026-12-22 |
+| Refunded and revoked | `act refund-and-revoke` | A voided purchase, the refund on the order | As expected | 0.3.1, 2026-12-23 |
 
 `push-token` needs none of this: it checks a token Google signed for a service
 account, as Pub/Sub sends with each push of an authenticated push
