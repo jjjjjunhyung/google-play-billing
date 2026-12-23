@@ -11,7 +11,8 @@ use super::error::{Blotter, Secret};
 use super::{Client, Error, Operation};
 
 /// Reads the body of a success response into the value a call answers with.
-pub(crate) type Decoder<T> = fn(&[u8], &mut Blotter<'_>) -> Result<T, Error>;
+/// Also hands back the way to each detail that was skipped.
+pub(crate) type Decoder<T> = fn(&[u8], &mut Blotter<'_>) -> Result<(T, Vec<String>), Error>;
 
 /// A request that is ready to be sent.
 pub(crate) struct Prepared {
@@ -81,9 +82,14 @@ impl<'a, T> Call<'a, T> {
         let decode = self.decode;
         self.send(|body, blotter| {
             let body = body?;
+            let (decoded, skipped_details) = match decode(&body, blotter) {
+                Ok((value, skipped)) => (Ok(value), skipped),
+                Err(error) => (Err(error), Vec::new()),
+            };
             Ok(RawResponse {
-                decoded: decode(&body, blotter),
                 body,
+                decoded,
+                skipped_details,
             })
         })
         .await
@@ -91,7 +97,7 @@ impl<'a, T> Call<'a, T> {
 
     async fn send<R>(
         self,
-        read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<R, Error>,
+        read: impl Fn(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<R, Error>,
     ) -> Result<R, Error> {
         let Prepared {
             operation,
@@ -116,7 +122,10 @@ impl<'a, T: Send + 'a> IntoFuture for Call<'a, T> {
 
     fn into_future(self) -> Self::IntoFuture {
         let decode = self.decode;
-        Box::pin(self.send(move |body, blotter| decode(&body?, blotter)))
+        Box::pin(self.send(move |body, blotter| {
+            let (value, _) = decode(&body?, blotter)?;
+            Ok(value)
+        }))
     }
 }
 
@@ -139,6 +148,7 @@ impl<T> fmt::Debug for Call<'_, T> {
 pub struct RawResponse<T> {
     body: Vec<u8>,
     decoded: Result<T, Error>,
+    skipped_details: Vec<String>,
 }
 
 impl<T> RawResponse<T> {
@@ -159,6 +169,15 @@ impl<T> RawResponse<T> {
     /// does not decode.
     pub fn decoded(&self) -> Result<&T, &Error> {
         self.decoded.as_ref()
+    }
+
+    /// The details of a purchase that were left out because they could not be
+    /// read, each by the way to it, such as `lineItems[0].offerPhase`.
+    ///
+    /// Always empty unless the client was built with
+    /// [`skip_unreadable_details`](super::ClientBuilder::skip_unreadable_details).
+    pub fn skipped_details(&self) -> &[String] {
+        &self.skipped_details
     }
 
     /// The body and what this crate makes of it.
@@ -186,6 +205,7 @@ impl<T> fmt::Debug for RawResponse<T> {
             .debug_struct("RawResponse")
             .field("body", &format_args!("{} bytes", self.body.len()))
             .field("decoded", &Decoded(&self.decoded))
+            .field("skipped_details", &self.skipped_details)
             .finish()
     }
 }

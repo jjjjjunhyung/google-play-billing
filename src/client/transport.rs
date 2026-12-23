@@ -83,9 +83,14 @@ pub type TransportFuture<'a> =
 /// unless the [`Operation`](super::Operation) of the request changes nothing.
 /// The time limit of the client covers every attempt together.
 ///
+/// With [`ClientBuilder::fetch_retries`](super::ClientBuilder::fetch_retries)
+/// the client hands a fetch that failed to the transport again by itself, and
+/// each attempt has a time limit of its own.
+///
 /// # Examples
 ///
-/// A transport that answers every request with the same body, for a test:
+/// A transport that answers every request with the same body, for a test. The
+/// `test-util` feature has one that can do more, `test_util::FakeGooglePlay`.
 ///
 /// ```
 /// use google_play_billing::client::http::{Request, Response};

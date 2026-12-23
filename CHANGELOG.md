@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SubscriptionPurchaseV2::grants_access_to_at` tells whether a subscription gives
   the user one product at a time you name. The expiry time decides there for an
   active subscription too, so it tells when an answer you kept is out of date.
+- `ClientBuilder::fetch_retries` has the client try a fetch again after a failure
+  that may pass, as often as you say, with a wait in between. It is off unless
+  you set it, and a request that changes something is never sent again.
+- `VoidedPurchases::pages` goes through the pages of the voided purchases.
+- `ClientBuilder::skip_unreadable_details` has the client read a purchase also
+  when a detail of it cannot be read, such as the time a pause ends.
+  `RawResponse::skipped_details` names what was left out. Without it such a
+  purchase is an error, as before.
+- The `test-util` feature, for the tests of code that uses this crate: a stand-in
+  for Google Play that gives the answers a test sets and keeps the requests, and
+  functions that make purchases, notifications and the pushes that bring them.
+- `TokenSource::discard_access_token` is called with an access token that Google
+  refused, so that a source of your own can drop it.
 - The example `reconcile_orders` finds the refunds among the orders on record,
   also those that no notification tells of.
 - "Storing a subscription" in the documentation of `purchases` says what to keep
@@ -30,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three seconds at most.
 - Once three fetches of those keys in a row have failed, the pushes of the next
   ten seconds that need them fail at once. Each sent Google one more request.
+- With the credentials of the `gcp-auth` feature, the request after a `401` asks
+  for a new access token, unless the account lacks a permission. The client used
+  the token Google had refused until it expired.
 - `serde_path_to_error` is a dependency without the `client` feature too.
 
 ### Fixed

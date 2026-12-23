@@ -52,6 +52,11 @@
 //! proxy settings, its own. Where only a proxy reaches Google, get the tokens
 //! your own way and pass a [`TokenSource`].
 //!
+//! `gcp_auth` caches an access token until it expires. Should Google refuse
+//! the token before that, with a `401`, the next request asks for a new one. A
+//! [`TokenSource`] of your own hears of the refusal through
+//! [`TokenSource::discard_access_token`].
+//!
 //! An error that [`ApiError::is_permission_denied`] tells means the Play
 //! Console does not let the account do what it asked: give it access to the
 //! app, and the permissions the method needs. Google Play can take a while to
@@ -64,6 +69,10 @@
 //! resource. [`Call::raw`] gives the body of the answer as well, the JSON
 //! text untouched by this crate, for keeping it or for decoding it your own
 //! way.
+//!
+//! An answer this crate cannot read is an [`Error::Decode`], which names the
+//! member it stopped at. With [`ClientBuilder::skip_unreadable_details`] a
+//! purchase is read all the same if that member is only a detail.
 //!
 //! # Sending requests
 //!
@@ -83,15 +92,18 @@
 //!
 //! # Failures
 //!
-//! The client does not retry. An error status or a failed request comes back
-//! as it is. [`ApiError::is_retryable`] tells whether trying again later can
-//! help, and [`ApiError::retry_after`] how long to wait if Google said so.
+//! An error status or a failed request comes back as it is.
+//! [`ApiError::is_retryable`] tells whether trying again later can help, and
+//! [`ApiError::retry_after`] how long to wait if Google said so.
 //! [`Error::is_connect`] tells a request that was not sent from one that
-//! may have been. The transport of the `reqwest` feature sends a request a
-//! second time only when the server did not take the first: the connection
-//! had closed before the request went out, or the server turned the request
-//! away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`). One made
-//! with `ReqwestTransport::from_builder` sends each request once.
+//! may have been.
+//!
+//! The client does not retry by itself. Set [`ClientBuilder::fetch_retries`] to
+//! have it try a fetch again. The transport of the `reqwest` feature sends a
+//! request a second time only when the server did not take the first: the
+//! connection had closed before the request went out, or the server turned the
+//! request away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`). One
+//! made with `ReqwestTransport::from_builder` sends each request once.
 //!
 //! A method that changes something, such as an acknowledgement, a
 //! cancellation or a refund, is done once Google Play answers with a success
@@ -101,59 +113,42 @@
 //! may have been carried out all the same: fetch the purchase or the order
 //! to find out.
 //!
-//! Retry around the call, so that each attempt gets the whole time limit and
-//! Google's wait is known:
+//! So sending a change again is up to you. Google Play has not carried out a
+//! request that [`Error::is_connect`] says was not sent, nor one that it turned
+//! down for another change of the purchase under way
+//! ([`ApiError::is_concurrent_update`]):
 //!
 //! ```no_run
-//! use std::hash::{BuildHasher, RandomState};
 //! use std::time::Duration;
 //!
-//! use google_play_billing::client::{Client, Error};
-//! use google_play_billing::purchases::SubscriptionPurchaseV2;
+//! use google_play_billing::client::{ApiError, Client, Error};
 //!
-//! async fn fetch(client: &Client, purchase_token: &str) -> Result<SubscriptionPurchaseV2, Error> {
-//!     let mut attempt = 0;
-//!     loop {
-//!         let answer = client
-//!             .app("com.example.app")
-//!             .subscriptions()
-//!             .get(purchase_token)
-//!             .await;
-//!         let wait = match &answer {
-//!             // Google's wait if it named one. The number comes from the
-//!             // server, so it is capped.
-//!             Err(Error::Api(error)) if error.is_retryable() => error
-//!                 .retry_after
-//!                 .map(|wait| wait.min(Duration::from_secs(30))),
-//!             // Not sent at all.
-//!             Err(error) if error.is_connect() => None,
-//!             _ => return answer,
-//!         };
-//!         if attempt == 3 {
-//!             return answer;
+//! /// Consumes a purchase, and tries up to twice more if that was not done.
+//! async fn consume(
+//!     client: &Client,
+//!     product_id: &str,
+//!     purchase_token: &str,
+//! ) -> Result<(), Error> {
+//!     let products = client.app("com.example.app").products();
+//!     for seconds in [1, 4] {
+//!         match products.consume(product_id, purchase_token).await {
+//!             Err(error) if was_not_done(&error) => {
+//!                 tokio::time::sleep(Duration::from_secs(seconds)).await;
+//!             }
+//!             result => return result,
 //!         }
-//!         tokio::time::sleep(wait.unwrap_or_else(|| backoff(attempt))).await;
-//!         attempt += 1;
 //!     }
+//!     products.consume(product_id, purchase_token).await
 //! }
 //!
-//! /// Up to 200 ms, then up to twice as long each time. Up to half of it is
-//! /// left to chance, so that requests that failed together do not all come
-//! /// back at once.
-//! fn backoff(attempt: u32) -> Duration {
-//!     let longest = 200 << attempt;
-//!     // A random number from the standard library.
-//!     let chance = RandomState::new().hash_one(attempt) % (longest / 2);
-//!     Duration::from_millis(longest - chance)
+//! fn was_not_done(error: &Error) -> bool {
+//!     let answer = error.as_api_error();
+//!     error.is_connect() || answer.is_some_and(ApiError::is_concurrent_update)
 //! }
 //! ```
 //!
-//! Only the methods that fetch should be retried like this whatever went
-//! wrong. A method that changes something may have been carried out by a
-//! request that failed, unless [`Error::is_connect`] says it was not sent, or
-//! [`ApiError::is_concurrent_update`] that Google turned it down for another
-//! change of the purchase under way. What a request does that is sent again is
-//! in the table below.
+//! After any other failure, the table below says what a request does that is
+//! sent again.
 //!
 //! Redirects are not followed, so that the purchase token in the request
 //! path is not passed on to another server. A redirect comes back as an
@@ -197,6 +192,7 @@ mod call;
 mod error;
 mod members;
 mod operation;
+mod retry;
 #[cfg(feature = "tracing")]
 pub(crate) mod trace;
 #[cfg(not(feature = "tracing"))]
@@ -224,6 +220,8 @@ pub(crate) mod trace {
     ) -> Result<T, Error> {
         run.await
     }
+
+    pub(crate) fn skipped(_detail: &str) {}
 
     #[cfg(feature = "push-auth")]
     pub(crate) async fn fetch<T>(
@@ -301,6 +299,8 @@ struct Inner {
     tokens: Box<dyn TokenSource>,
     timeout: Duration,
     token_timeout: Duration,
+    fetch_retries: u32,
+    skip_unreadable_details: bool,
 }
 
 impl Client {
@@ -341,10 +341,20 @@ impl Client {
         }
     }
 
-    /// Sends one request, and hands the body of a success response to
-    /// `read`, or the error that kept the body from arriving. `body` is the
-    /// JSON body of a method that takes one, and `secret` is the token the
-    /// request carries in its path or its body, if it carries one.
+    /// Reads the body of a purchase the way the client was told to.
+    fn purchase_decoder<T: DeserializeOwned>(&self) -> Decoder<T> {
+        if self.inner.skip_unreadable_details {
+            error::decode_skipping_details
+        } else {
+            error::decode
+        }
+    }
+
+    /// Sends a request, a fetch as often as [`retry`] says, and hands the body
+    /// of a success response to `read`, or the error that kept the body from
+    /// arriving. `body` is the JSON body of a method that takes one, and
+    /// `secret` is the token the request carries in its path or its body, if
+    /// it carries one.
     async fn send<T>(
         &self,
         operation: &'static Operation,
@@ -352,15 +362,28 @@ impl Client {
         url: Url,
         body: Option<String>,
         secret: Secret<'_>,
-        read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
+        read: impl Fn(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let traced = trace::Request::new(*operation);
-        let exchange = self.exchange(operation, method, url, body, secret, read, &traced);
-        trace::client_request(&traced, exchange).await
+        let mut sent_again = 0;
+        loop {
+            let traced = trace::Request::new(*operation);
+            let (method, url, body) = (method.clone(), url.clone(), body.clone());
+            let exchange = self.exchange(operation, method, url, body, secret, &read, &traced);
+            let error = match trace::client_request(&traced, exchange).await {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            let limit = self.inner.fetch_retries;
+            match retry::wait_before_retry(operation, &error, sent_again, limit) {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => return Err(error),
+            }
+            sent_again += 1;
+        }
     }
 
-    /// What [`send`](Self::send) does, from getting the access token to
-    /// reading the answer, noting its status for `traced`.
+    /// Sends a request once, from getting the access token to reading the
+    /// answer, noting its status for `traced`.
     #[allow(clippy::too_many_arguments)]
     async fn exchange<T>(
         &self,
@@ -369,7 +392,7 @@ impl Client {
         url: Url,
         body: Option<String>,
         secret: Secret<'_>,
-        read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
+        read: impl Fn(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
         traced: &trace::Request,
     ) -> Result<T, Error> {
         let inner = &self.inner;
@@ -409,14 +432,20 @@ impl Client {
         } else {
             // The status says what went wrong even when the body that came
             // with it could not be read to its end.
-            Err(Error::Api(ApiError::from_response(
+            let error = ApiError::from_response(
                 operation,
                 head.status.as_u16(),
                 body.as_deref().unwrap_or_default(),
                 head.headers.get(RETRY_AFTER).map(|value| value.as_bytes()),
                 Timestamp::now(),
                 &mut blotter,
-            )))
+            );
+            // Google answers `401` too for an account it knows and that may
+            // not do what it asked.
+            if error.status == 401 && !error.is_permission_denied() {
+                inner.tokens.discard_access_token(&access_token);
+            }
+            Err(Error::Api(error))
         }
     }
 }
@@ -524,6 +553,8 @@ pub struct ClientBuilder {
     base_url: String,
     timeout: Duration,
     token_timeout: Duration,
+    fetch_retries: u32,
+    skip_unreadable_details: bool,
 }
 
 impl ClientBuilder {
@@ -534,6 +565,8 @@ impl ClientBuilder {
             base_url: DEFAULT_BASE_URL.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             token_timeout: DEFAULT_TIMEOUT,
+            fetch_retries: 0,
+            skip_unreadable_details: false,
         }
     }
 
@@ -631,6 +664,82 @@ impl ClientBuilder {
         self
     }
 
+    /// Tries a fetch again after a failure that may pass, up to `times` times.
+    /// Without this, or with 0, the client sends each request once.
+    ///
+    /// A fetch is a request that changes nothing, such as [`Subscriptions::get`]
+    /// or [`Orders::batch_get`]: [`Operation::changes_state`] tells. A request
+    /// that changes something is never sent again, whatever is set here.
+    /// [Failures](crate::client#failures) shows how to do that yourself.
+    ///
+    /// A failure that may pass is an answer that [`ApiError::is_retryable`]
+    /// tells, or an [`Error::Transport`]: no answer came, or not all of it. Any
+    /// other error comes back at once, an [`Error::Auth`] too.
+    ///
+    /// Before it tries again the client waits: up to 200 ms the first time,
+    /// then up to twice as long each time, and no more than 12.8 seconds. If
+    /// Google asks for a longer wait ([`ApiError::retry_after`]), it waits that
+    /// long, but an error that asks for more than 30 seconds comes back at
+    /// once.
+    ///
+    /// Each try has the whole [`timeout`](Self::timeout), and its access token
+    /// the whole [`token_timeout`](Self::token_timeout). So with
+    /// `fetch_retries(2)` and a server that never answers, a call takes over 90
+    /// seconds.
+    pub fn fetch_retries(mut self, times: u32) -> Self {
+        self.fetch_retries = times;
+        self
+    }
+
+    /// Reads a purchase also when a detail of it cannot be read, such as a
+    /// time that is not one. Without this the whole purchase is then an
+    /// [`Error::Decode`].
+    ///
+    /// The detail is left out, as if Google had not sent it.
+    /// [`RawResponse::skipped_details`] names what was left out, and with the
+    /// `tracing` feature so does an event at the level `WARN`:
+    ///
+    /// ```no_run
+    /// # use google_play_billing::client::{ClientBuilder, Error};
+    /// #
+    /// # async fn example(builder: ClientBuilder) -> Result<(), Error> {
+    /// let client = builder.skip_unreadable_details().build()?;
+    ///
+    /// let subscriptions = client.app("com.example.app").subscriptions();
+    /// let answer = subscriptions.get("purchase-token").raw().await?;
+    /// if !answer.skipped_details().is_empty() {
+    ///     // Keep `answer.body()` to look into it.
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// It goes for [`Subscriptions::get`] and [`Products::get`], and the
+    /// details are these members:
+    ///
+    /// - Of a subscription: `kind`, `regionCode`, `startTime`,
+    ///   `pausedStateContext` and its `autoResumeTime`, `canceledStateContext`
+    ///   and its `cancelTime` and `cancelSurveyResult`,
+    ///   `inGracePeriodStateContext`, `onHoldStateContext` and
+    ///   `subscribeWithGoogleInfo`.
+    /// - Of its line items: `recurringPrice`, `priceChangeDetails`,
+    ///   `priceStepUpConsentDetails`, `installmentDetails`,
+    ///   `planTransitionDetails`, `allowExtendAfterTime`, `offerPhase`,
+    ///   `signupPromotion`, `itemReplacement`, `deferredItemReplacement`,
+    ///   `deferredItemRemoval` and `developerTargetedOffers`.
+    /// - Of a one-time product purchase: `kind`, `regionCode`,
+    ///   `purchaseCompletionTime`, `offerToken` and `preorderReleaseTime`.
+    ///
+    /// What is left out is the smallest of them that holds what cannot be read.
+    /// A purchase with more than 100 to leave out is an [`Error::Decode`] all
+    /// the same. Any other member still has to be readable: they say what the
+    /// purchase gives, until when and to whom, whether it is acknowledged or a
+    /// test purchase, and which purchase it follows.
+    pub fn skip_unreadable_details(mut self) -> Self {
+        self.skip_unreadable_details = true;
+        self
+    }
+
     /// Sends the requests through `transport` instead of the transport the
     /// `reqwest` feature provides.
     ///
@@ -681,6 +790,8 @@ impl ClientBuilder {
                 tokens,
                 timeout: self.timeout,
                 token_timeout: self.token_timeout,
+                fetch_retries: self.fetch_retries,
+                skip_unreadable_details: self.skip_unreadable_details,
             }),
         })
     }
@@ -712,6 +823,8 @@ impl fmt::Debug for ClientBuilder {
             .field("base_url", &base_url)
             .field("timeout", &self.timeout)
             .field("token_timeout", &self.token_timeout)
+            .field("fetch_retries", &self.fetch_retries)
+            .field("skip_unreadable_details", &self.skip_unreadable_details)
             .field("own_transport", &self.transport.is_some())
             .finish_non_exhaustive()
     }
@@ -1007,7 +1120,7 @@ impl<'a> Subscriptions<'a> {
             &methods::SUBSCRIPTIONS_V2_GET,
             url,
             Some(purchase_token),
-            error::decode,
+            self.app.client.purchase_decoder(),
         )
     }
 
@@ -1602,7 +1715,7 @@ impl<'a> Products<'a> {
             &methods::PRODUCTS_V2_GET,
             url,
             Some(purchase_token),
-            error::decode,
+            self.app.client.purchase_decoder(),
         )
     }
 
@@ -1736,41 +1849,28 @@ impl<'a> VoidedPurchases<'a> {
     /// had left.
     ///
     /// Google Play lists a voided purchase for 30 days, and a later call
-    /// returns it again, so handle each entry once. One call answers one
-    /// page, of up to 1000 purchases, and the token of a page leads to the
-    /// next one:
+    /// returns it again, so handle each entry once.
+    ///
+    /// One call answers one page, of up to 1000 purchases. Go through all of
+    /// the list with [`pages`](Self::pages).
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error, VoidedPurchasesQuery};
+    /// use google_play_billing::purchases::VoidedPurchasesListResponse;
     ///
-    /// # async fn example(client: &Client) -> Result<(), Error> {
-    /// let app = client.app("com.example.app");
-    /// let mut query = VoidedPurchasesQuery::new()
-    ///     .with_subscriptions()
-    ///     .with_quantity_based_partial_refunds();
-    /// loop {
-    ///     let page = app.voided_purchases().list(&query).await?;
-    ///     for voided in &page.voided_purchases {
-    ///         match voided.voided_quantity {
-    ///             // That many items of the order `voided.order_id` were
-    ///             // refunded. Take them back once, and record that in the
-    ///             // same transaction: taking them back again on a later
-    ///             // run would take too many. An order can have several
-    ///             // such refunds, so its ID alone does not tell whether
-    ///             // an entry was handled before.
-    ///             Some(_quantity) => {}
-    ///             // The order is void as a whole: take back what is left
-    ///             // of what it gave the user.
-    ///             None => {}
-    ///         }
+    /// /// One page for a web page of your own that shows the list. Its link to
+    /// /// the next one carries the `next_page_token`.
+    /// async fn page(
+    ///     client: &Client,
+    ///     page_token: Option<&str>,
+    /// ) -> Result<VoidedPurchasesListResponse, Error> {
+    ///     let mut query = VoidedPurchasesQuery::new();
+    ///     if let Some(token) = page_token {
+    ///         query = query.page_token(token);
     ///     }
-    ///     match page.next_page_token() {
-    ///         Some(token) => query = query.page_token(token),
-    ///         None => break,
-    ///     }
+    ///     let app = client.app("com.example.app");
+    ///     app.voided_purchases().list(&query).await
     /// }
-    /// # Ok(())
-    /// # }
     /// ```
     ///
     /// At the time of writing Google allows 6000 calls of this method a day,
@@ -1791,6 +1891,72 @@ impl<'a> VoidedPurchases<'a> {
             });
         self.app
             .get(&methods::VOIDED_PURCHASES_LIST, url, None, error::decode)
+    }
+
+    /// The pages of the [`list`](Self::list), from the one `query` asks for to
+    /// the last.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error, VoidedPurchasesQuery};
+    ///
+    /// # async fn example(client: &Client) -> Result<(), Error> {
+    /// let query = VoidedPurchasesQuery::new()
+    ///     .with_subscriptions()
+    ///     .with_quantity_based_partial_refunds();
+    /// let app = client.app("com.example.app");
+    /// let mut pages = app.voided_purchases().pages(&query);
+    /// while let Some(page) = pages.next_page().await? {
+    ///     for voided in &page.voided_purchases {
+    ///         match voided.voided_quantity {
+    ///             // That many items of the order `voided.order_id` were
+    ///             // refunded. Take them back once, and record that in the
+    ///             // same transaction: taking them back again on a later
+    ///             // run would take too many. An order can have several
+    ///             // such refunds, so its ID alone does not tell whether
+    ///             // an entry was handled before.
+    ///             Some(_quantity) => {}
+    ///             // The order is void as a whole: take back what is left
+    ///             // of what it gave the user.
+    ///             None => {}
+    ///         }
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn pages(self, query: &VoidedPurchasesQuery) -> VoidedPurchasesPages<'a> {
+        VoidedPurchasesPages {
+            voided_purchases: self,
+            next: Some(query.clone()),
+        }
+    }
+}
+
+/// The pages of the list of voided purchases, one after the other. Made by
+/// [`VoidedPurchases::pages`].
+#[derive(Debug, Clone)]
+pub struct VoidedPurchasesPages<'a> {
+    voided_purchases: VoidedPurchases<'a>,
+    /// Asks for the next page. `None` once the last one was handed over.
+    next: Option<VoidedPurchasesQuery>,
+}
+
+impl VoidedPurchasesPages<'_> {
+    /// Fetches the next page. `None` once there is none left.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`VoidedPurchases::list`]. The page that could not be fetched
+    /// is still the next one, so call this again to go on.
+    pub async fn next_page(&mut self) -> Result<Option<VoidedPurchasesListResponse>, Error> {
+        let Some(query) = &self.next else {
+            return Ok(None);
+        };
+        let page = self.voided_purchases.list(query).await?;
+        self.next = page
+            .next_page_token()
+            .map(|token| query.clone().page_token(token));
+        Ok(Some(page))
     }
 }
 
@@ -1978,7 +2144,7 @@ impl<'a> Orders<'a> {
         self.app
             .get(&methods::ORDERS_BATCH_GET, url, None, |body, blotter| {
                 error::decode::<BatchGetOrdersResponse>(body, blotter)
-                    .map(|response| response.orders)
+                    .map(|(response, skipped)| (response.orders, skipped))
             })
     }
 

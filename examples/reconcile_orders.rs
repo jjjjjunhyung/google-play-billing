@@ -67,24 +67,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// The purchases that were voided in the last 30 days, which is how long Google
 /// Play lists them, by the ID of their order.
 async fn voided_purchases(app: App<'_>) -> Result<HashMap<String, Vec<VoidedPurchase>>, Error> {
-    let mut by_order: HashMap<_, Vec<_>> = HashMap::new();
-    let mut query = VoidedPurchasesQuery::new()
+    let query = VoidedPurchasesQuery::new()
         .with_subscriptions()
         .with_quantity_based_partial_refunds();
-    loop {
-        let page = app.voided_purchases().list(&query).await?;
-        let next = page.next_page_token().map(str::to_owned);
+    let mut by_order: HashMap<_, Vec<_>> = HashMap::new();
+    let mut pages = app.voided_purchases().pages(&query);
+    while let Some(page) = pages.next_page().await? {
         for purchase in page.voided_purchases {
             let Some(order_id) = purchase.order_id.clone() else {
                 continue;
             };
             by_order.entry(order_id).or_default().push(purchase);
         }
-        match next {
-            Some(token) => query = query.page_token(token),
-            None => return Ok(by_order),
-        }
     }
+    Ok(by_order)
 }
 
 /// Fetches those of the orders that Google Play has.

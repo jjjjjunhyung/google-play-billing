@@ -5,10 +5,11 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::members;
 use super::operation::Operation;
 use super::transport::TransportError;
-use crate::{BoxError, json};
+use super::{members, trace};
+use crate::BoxError;
+use crate::json::{self, Unreadable};
 
 /// What stands in an error for a purchase token the server echoed.
 const PURCHASE_TOKEN: &str = "[purchase token]";
@@ -132,7 +133,8 @@ impl fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
-/// Reads the body of a success response.
+/// Reads the body of a success response, all of it: the list next to the value
+/// is empty.
 ///
 /// A server can put into the body what the request carried: the purchase
 /// token, or the access token. The error does not quote the body, and names
@@ -142,11 +144,32 @@ impl std::error::Error for TimedOut {}
 pub(crate) fn decode<T: DeserializeOwned>(
     body: &[u8],
     blotter: &mut Blotter<'_>,
-) -> Result<T, Error> {
-    json::read(body, members::is_known).map_err(|mut unreadable| {
-        unreadable.member = blotter.blot(&unreadable.member);
-        Error::Decode(unreadable.describe("the response").into())
-    })
+) -> Result<(T, Vec<String>), Error> {
+    match json::read(body, members::is_known) {
+        Ok(value) => Ok((value, Vec::new())),
+        Err(unreadable) => Err(undecodable(unreadable, blotter)),
+    }
+}
+
+/// Reads the body of a purchase as [`decode`] does, but skips the details it
+/// cannot read. The list names each by the way to it, with nothing in it that
+/// reads like a token of the request, as in an error.
+pub(crate) fn decode_skipping_details<T: DeserializeOwned>(
+    body: &[u8],
+    blotter: &mut Blotter<'_>,
+) -> Result<(T, Vec<String>), Error> {
+    let (value, mut skipped) = json::read_skipping(body, members::is_known, members::DETAILS)
+        .map_err(|unreadable| undecodable(unreadable, blotter))?;
+    for detail in &mut skipped {
+        *detail = blotter.blot(detail);
+        trace::skipped(detail);
+    }
+    Ok((value, skipped))
+}
+
+fn undecodable(mut unreadable: Unreadable, blotter: &mut Blotter<'_>) -> Error {
+    unreadable.member = blotter.blot(&unreadable.member);
+    Error::Decode(unreadable.describe("the response").into())
 }
 
 /// An error status answered by the Google Play Developer API.

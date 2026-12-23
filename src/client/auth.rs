@@ -63,6 +63,45 @@ pub trait TokenSource: Send + Sync {
     /// it. So leave out of it what must not be there, such as a token, a key,
     /// or an answer that can quote either.
     fn access_token(&self) -> TokenFuture<'_>;
+
+    /// Drops an access token that Google refused, so that the next request
+    /// gets another.
+    ///
+    /// The client calls this with the token of a request that Google answered
+    /// with `401`, unless the answer says that the account lacks a permission
+    /// ([`ApiError::is_permission_denied`](super::ApiError::is_permission_denied)):
+    /// another token would not help there. Google refuses a token that was
+    /// revoked, for one, or one that has expired while the clock of the server
+    /// says it has not. A source that caches the token would hand it out until
+    /// its own clock says so.
+    ///
+    /// The refused request fails, and the client does not send it again.
+    ///
+    /// Requests that ran at the same time carried the same token, and Google
+    /// can refuse one of them after the source has got a new token. So drop
+    /// only the token you were given:
+    ///
+    /// ```
+    /// use std::sync::Mutex;
+    ///
+    /// /// The token a source keeps between requests.
+    /// struct Cached(Mutex<Option<String>>);
+    ///
+    /// impl Cached {
+    ///     /// What its `discard_access_token` does.
+    ///     fn discard(&self, refused: &str) {
+    ///         let mut cached = self.0.lock().unwrap();
+    ///         if cached.as_deref() == Some(refused) {
+    ///             *cached = None;
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Unless you implement it, this does nothing.
+    fn discard_access_token(&self, refused: &str) {
+        let _ = refused;
+    }
 }
 
 /// A [`TokenSource`] that always returns the same access token.
@@ -100,7 +139,7 @@ mod gcp {
     use std::fmt;
     use std::future::Future;
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use serde::Deserialize;
     use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -117,22 +156,67 @@ mod gcp {
 
     /// Tokens from the `gcp_auth` crate, which caches them until they expire.
     pub(crate) struct GcpAuthSource {
-        provider: Arc<dyn gcp_auth::TokenProvider>,
-        /// Whether getting a token may block the thread: `gcp_auth` runs the
-        /// `gcloud` tool and waits for it on the thread when Application
-        /// Default Credentials come from there.
-        may_block: bool,
+        tokens: Arc<Tokens>,
+    }
+
+    struct Tokens {
+        credentials: Credentials,
+        /// Held while a token is got: of the requests that find the token
+        /// refused, one replaces the provider and the others use the new one.
+        provider: tokio::sync::Mutex<Arc<dyn gcp_auth::TokenProvider>>,
+        last: Mutex<LastToken>,
+    }
+
+    /// The access token that was handed out last.
+    #[derive(Default)]
+    struct LastToken {
+        token: String,
+        /// Whether Google refused it.
+        is_refused: bool,
+    }
+
+    /// What a provider is made from.
+    enum Credentials {
+        /// The JSON key of a service account.
+        Key(String),
+        /// The file `gcloud auth application-default login` writes.
+        GcloudFile,
+        /// The metadata server of Google Cloud.
+        MetadataServer,
+        /// The `gcloud` tool.
+        GcloudTool,
+    }
+
+    impl Credentials {
+        /// A provider that has cached no token yet, or one that it has just
+        /// got.
+        async fn provider(&self) -> Result<Arc<dyn gcp_auth::TokenProvider>, gcp_auth::Error> {
+            Ok(match self {
+                Self::Key(key) => Arc::new(gcp_auth::CustomServiceAccount::from_json(key)?),
+                Self::GcloudFile => Arc::new(gcp_auth::ConfigDefaultCredentials::new().await?),
+                Self::MetadataServer => Arc::new(gcp_auth::MetadataServiceAccount::new().await?),
+                Self::GcloudTool => Arc::new(gcp_auth::GCloudAuthorizedUser::new().await?),
+            })
+        }
     }
 
     impl GcpAuthSource {
+        fn new(credentials: Credentials, provider: Arc<dyn gcp_auth::TokenProvider>) -> Self {
+            Self {
+                tokens: Arc::new(Tokens {
+                    credentials,
+                    provider: tokio::sync::Mutex::new(provider),
+                    last: Mutex::default(),
+                }),
+            }
+        }
+
         /// A service account, from the text of its JSON key.
         pub(crate) fn from_key(key: &str) -> Result<Self, BoxError> {
             check_key(key)?;
-            let account = gcp_auth::CustomServiceAccount::from_json(key).map_err(sanitized)?;
-            Ok(Self {
-                provider: Arc::new(account),
-                may_block: false,
-            })
+            let provider = gcp_auth::CustomServiceAccount::from_json(key).map_err(sanitized)?;
+            let credentials = Credentials::Key(key.to_owned());
+            Ok(Self::new(credentials, Arc::new(provider)))
         }
 
         /// A service account, from its JSON key file.
@@ -150,26 +234,78 @@ mod gcp {
             if let Some(path) = std::env::var_os(KEY_FILE_VARIABLE) {
                 return Self::from_key_file(Path::new(&path));
             }
-            let provider = gcp_auth::provider().await.map_err(sanitized)?;
-            Ok(Self {
-                provider,
-                may_block: true,
-            })
+            // The order of `gcp_auth::provider`, which does not tell where it
+            // found an account. A token that takes the place of a refused one
+            // has to come from there too, and not from the next in the order.
+            let mut problems = Vec::new();
+            for (place, credentials) in [
+                ("gcloud configuration", Credentials::GcloudFile),
+                ("metadata server", Credentials::MetadataServer),
+                ("gcloud tool", Credentials::GcloudTool),
+            ] {
+                match credentials.provider().await {
+                    Ok(provider) => return Ok(Self::new(credentials, provider)),
+                    // That says nothing about the credentials, so it is no
+                    // reason to turn to the next ones.
+                    Err(error) if is_about_tls(&error) => return Err(sanitized(error)),
+                    Err(error) => problems.push(format!("{place}: {}", describe(&error))),
+                }
+            }
+            let problems = problems.join("; ");
+            Err(format!("no credentials were found ({problems})").into())
+        }
+    }
+
+    impl Tokens {
+        async fn get(&self) -> Result<String, BoxError> {
+            let mut provider = self.provider.lock().await;
+            let mut token = provider.token(&[SCOPE]).await.map_err(sanitized)?;
+            if self.last().was_refused(token.as_str()) {
+                // `gcp_auth` keeps a token until it expires and has no way to
+                // drop one, so another provider takes over.
+                *provider = self.credentials.provider().await.map_err(sanitized)?;
+                token = provider.token(&[SCOPE]).await.map_err(sanitized)?;
+            }
+            self.last().replace_with(token.as_str());
+            Ok(token.as_str().to_owned())
+        }
+
+        fn last(&self) -> MutexGuard<'_, LastToken> {
+            self.last.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    impl LastToken {
+        fn was_refused(&self, token: &str) -> bool {
+            self.is_refused && self.token == token
+        }
+
+        /// Notes a refusal. It may come late, for a token that was replaced
+        /// since, and then says nothing about this one.
+        fn note_refusal(&mut self, refused: &str) {
+            self.is_refused |= self.token == refused;
+        }
+
+        /// The metadata server and the `gcloud` tool have caches of their own
+        /// and can give a refused token again. It stays refused.
+        fn replace_with(&mut self, token: &str) {
+            if self.token != token {
+                self.token = token.to_owned();
+                self.is_refused = false;
+            }
         }
     }
 
     impl TokenSource for GcpAuthSource {
         fn access_token(&self) -> TokenFuture<'_> {
-            let provider = Arc::clone(&self.provider);
-            let fetch = async move {
-                let token = provider.token(&[SCOPE]).await.map_err(sanitized)?;
-                Ok(token.as_str().to_owned())
-            };
-            if self.may_block {
-                on_a_task_of_its_own(fetch)
-            } else {
-                Box::pin(fetch)
-            }
+            let tokens = Arc::clone(&self.tokens);
+            // `gcp_auth` runs the `gcloud` tool on the thread, and reads files
+            // there for a new provider.
+            on_a_task_of_its_own(async move { tokens.get().await })
+        }
+
+        fn discard_access_token(&self, refused: &str) {
+            self.tokens.last().note_refusal(refused);
         }
     }
 
@@ -326,6 +462,13 @@ mod gcp {
         describe(&error).into()
     }
 
+    /// Whether `gcp_auth` could not set up its HTTPS client.
+    fn is_about_tls(error: &gcp_auth::Error) -> bool {
+        use gcp_auth::Error;
+
+        matches!(error, Error::Io(context, _) | Error::Other(context, _) if context.contains("TLS"))
+    }
+
     fn describe(error: &gcp_auth::Error) -> String {
         use gcp_auth::Error;
 
@@ -340,15 +483,7 @@ mod gcp {
             }
             Error::Other(context, _) => (*context).to_owned(),
             Error::Str(message) => (*message).to_owned(),
-            Error::NoAuthMethod(gcloud_tool, metadata_server, gcloud_configuration) => format!(
-                "no credentials were found (gcloud configuration: {}; metadata server: {}; \
-                 gcloud tool: {})",
-                describe(gcloud_configuration),
-                describe(metadata_server),
-                describe(gcloud_tool),
-            ),
             // A kind of error this crate does not know yet is not quoted either.
-            #[allow(unreachable_patterns)]
             _ => "the credentials could not be used".to_owned(),
         }
     }
@@ -400,7 +535,7 @@ mod gcp {
 
     #[cfg(test)]
     mod tests {
-        use super::{GcpAuthSource, check_key, describe, json_problem};
+        use super::{GcpAuthSource, LastToken, check_key, describe, json_problem};
 
         const SECRET: &str = "SECRET_KEY_MATERIAL";
         const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -421,6 +556,26 @@ mod gcp {
                 .err()
                 .expect("the key should be refused");
             format!("{error}\n{error:?}")
+        }
+
+        #[test]
+        fn a_refusal_is_noted_for_the_token_it_is_about() {
+            let mut last = LastToken::default();
+            last.replace_with("first");
+            last.note_refusal("first");
+            assert!(last.was_refused("first"));
+
+            // From a cache that `gcp_auth` does not know of.
+            last.replace_with("first");
+            assert!(last.was_refused("first"));
+
+            last.replace_with("second");
+            last.note_refusal("first");
+            assert!(!last.was_refused("second"));
+
+            last.note_refusal("second");
+            last.note_refusal("first");
+            assert!(last.was_refused("second"));
         }
 
         #[test]

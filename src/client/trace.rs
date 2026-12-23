@@ -4,7 +4,8 @@
 //! operation it calls and the status of the answer. An event ends it: `done`;
 //! `refused`, with Google's name for the status of an error answer; or
 //! `failed`, with what kept an answer from coming. Each says how long the
-//! request took.
+//! request took. Before `done`, an event `skipped` at the level `WARN` names
+//! each detail that a purchase was read without.
 //!
 //! What they hold comes from this crate, not from the answer: the name of the
 //! status only if it is one of Google's canonical codes, and no URL, body,
@@ -107,6 +108,12 @@ pub(crate) async fn fetch<T>(
         }
     }
     result
+}
+
+/// Tells of a detail that a purchase was read without. It is named by the way
+/// to it, which holds only member names this crate knows.
+pub(crate) fn skipped(detail: &str) {
+    tracing::warn!(detail, "skipped");
 }
 
 /// The name of a canonical code as this crate spells it, or nothing for a
