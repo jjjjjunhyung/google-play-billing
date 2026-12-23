@@ -22,13 +22,15 @@ client = ["dep:http", "dep:tokio", "dep:url"]
 # reqwest with rustls.
 reqwest = ["client", "dep:reqwest", "reqwest/rustls"]
 # Access tokens from a service account key or Application Default Credentials.
-gcp-auth = ["client", "dep:gcp_auth", "gcp_auth/aws-lc-rs", "tokio/rt"]
+gcp-auth = ["client", "dep:gcp_auth", "gcp_auth/aws-lc-rs", "tokio/rt", "tokio/sync"]
 # Checks the token Pub/Sub sends with each push, against the public keys
 # Google signs it with, which it fetches through the transport of the client.
 push-auth = ["client", "dep:aws-lc-rs", "tokio/sync"]
 # Spans and events for the requests of the client and of the push verifier,
 # through the `tracing` crate.
 tracing = ["client", "dep:tracing"]
+# A stand-in for Google Play, for the tests of code that uses this crate.
+test-util = ["client"]
 
 # The lower bounds are checked by the minimal-versions job in CI.
 [dependencies]

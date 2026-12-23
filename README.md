@@ -179,8 +179,8 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
   with a refund.
 - [`orders().refund`] refunds a Google Play order, and no notification tells of
   it. `refund_and_revoke` also takes back what is not consumed.
-- [`voided_purchases().list`] lists the purchases Google Play recorded as voided in
-  the last 30 days.
+- [`voided_purchases().pages`] goes through the purchases Google Play recorded as
+  voided in the last 30 days.
 - [`examples/reconcile_orders.rs`](examples/reconcile_orders.rs) finds the refunds
   among the orders you have on record.
 
@@ -192,8 +192,8 @@ next:
 
 - **Forged pushes.** `PushVerifier` takes only a token Google signed for your
   audience and service account.
-- **Repeated changes.** The client does not retry, and its errors tell when a
-  request was not sent at all.
+- **Repeated changes.** The client retries only what fetches, and only if you ask
+  it to with `fetch_retries`. Its errors tell when a request was not sent at all.
 - **Leaked tokens.** Errors leave out the access token, the purchase token and
   tokens in the request body.
 - **Bad input.** A package name, token or ID that would change a request's path
@@ -210,8 +210,10 @@ next:
 - [Storing a subscription](https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#storing-a-subscription)
 - [Refund reviews](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Orders.html#method.review_refund)
 - [External transactions](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ExternalTransactions.html)
-- [Your own HTTP client](https://docs.rs/google-play-billing/latest/google_play_billing/client/trait.Transport.html), for a proxy,
-  metrics or tests
+- [Testing your code](https://docs.rs/google-play-billing/latest/google_play_billing/test_util/index.html), with a stand-in for
+  Google Play
+- [Your own HTTP client](https://docs.rs/google-play-billing/latest/google_play_billing/client/trait.Transport.html), for a proxy
+  or metrics
 - [Answers as Google sent them](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Call.html)
 
 ## Scope
@@ -259,4 +261,4 @@ Google Play is a trademark of Google LLC.
 [`subscriptions().cancel`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Subscriptions.html#method.cancel
 [`subscriptions().revoke`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Subscriptions.html#method.revoke
 [`orders().refund`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Orders.html#method.refund
-[`voided_purchases().list`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.VoidedPurchases.html#method.list
+[`voided_purchases().pages`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.VoidedPurchases.html#method.pages

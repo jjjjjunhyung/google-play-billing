@@ -143,6 +143,28 @@ async fn traces_each_request_without_its_url_or_its_tokens() {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
 
+    // A detail that was skipped is told of also with DEBUG left out.
+    let skipping = Captured::default();
+    {
+        let _info = tracing::subscriber::set_default(skipping.subscriber(Level::INFO));
+        let odd_time = server_answering(200, r#"{ "startTime": "TIME-MARKER" }"#).await;
+        Client::builder()
+            .token_source(StaticToken::new(ACCESS_TOKEN))
+            .base_url(odd_time.uri())
+            .skip_unreadable_details()
+            .build()
+            .unwrap()
+            .app(PACKAGE)
+            .subscriptions()
+            .get(PURCHASE_TOKEN)
+            .await
+            .unwrap();
+    }
+    let text = skipping.text();
+    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("skipped detail=\"startTime\""), "{text}");
+    assert!(!text.contains("TIME-MARKER"), "{text}");
+
     // With DEBUG left out, the request has no span of its own, and the span
     // of the caller keeps its own status.
     let outer = Captured::default();
