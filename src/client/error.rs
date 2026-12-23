@@ -206,8 +206,11 @@ pub struct ApiError {
     pub reasons: Vec<ErrorReason>,
     /// How long to wait before trying again, if the response said: in its
     /// `Retry-After` header, or in a `RetryInfo` among the details of the
-    /// error. A time in the past counts as no wait.
+    /// error. A time in the past counts as no wait, and one whose text spells a
+    /// token of the request is left out.
     pub retry_after: Option<Duration>,
+    /// Whether the error asked for a wait that `retry_after` leaves out.
+    pub(super) hides_wait: bool,
     /// Behind a reference, which keeps the error small.
     operation: &'static Operation,
     /// Whether `reasons` holds every reason the error gave. It lacks those
@@ -421,11 +424,17 @@ impl ApiError {
         // up the search. One whose text spells a token of the request is not
         // kept: its number would hand the token to whoever reads the field.
         // The `Debug` output does not show the number at all.
+        let mut hides_wait = false;
+        let mut may_keep = |text: &str| {
+            let spells_a_token = blotter.spells_a_token(text);
+            hides_wait |= spells_a_token;
+            !spells_a_token
+        };
         let retry_after = retry_after
             .and_then(|value| std::str::from_utf8(value).ok())
-            .filter(|value| !blotter.spells_a_token(value))
+            .filter(|value| may_keep(value))
             .and_then(|value| retry_after_header(value, now))
-            .or_else(|| retry_delay(body, blotter));
+            .or_else(|| retry_delay(body, may_keep));
 
         let Ok(Envelope { error }) = serde_json::from_slice::<Envelope>(body) else {
             let message = if blotter.quotes_other_formats {
@@ -446,6 +455,7 @@ impl ApiError {
                 status_name: None,
                 reasons: Vec::new(),
                 retry_after,
+                hides_wait,
                 operation,
                 has_every_reason: false,
             };
@@ -477,6 +487,7 @@ impl ApiError {
             status_name,
             reasons,
             retry_after,
+            hides_wait,
             operation,
             has_every_reason,
         }
@@ -543,14 +554,13 @@ fn error_infos(body: &[u8]) -> Option<impl Iterator<Item = ErrorReason>> {
 }
 
 /// The `retryDelay` of the first `RetryInfo` among the details of an error,
-/// such as `"1.5s"`.
-fn retry_delay(body: &[u8], blotter: &mut Blotter<'_>) -> Option<Duration> {
+/// such as `"1.5s"`, if `may_keep` agrees to its text.
+fn retry_delay(body: &[u8], may_keep: impl FnOnce(&str) -> bool) -> Option<Duration> {
     let delay = details::<false>(body)?
         .into_iter()
         .find(|detail| detail.kind.as_deref() == Some(RETRY_INFO))?
         .retry_delay?;
-    // A delay that spells a token of the request is not kept, like a header.
-    if blotter.spells_a_token(&delay) {
+    if !may_keep(&delay) {
         return None;
     }
     // The JSON form of a protobuf Duration: seconds, up to nine digits of

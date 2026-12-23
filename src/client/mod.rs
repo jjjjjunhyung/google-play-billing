@@ -680,7 +680,7 @@ impl ClientBuilder {
     /// then up to twice as long each time, and no more than 12.8 seconds. If
     /// Google asks for a longer wait ([`ApiError::retry_after`]), it waits that
     /// long, but an error that asks for more than 30 seconds comes back at
-    /// once.
+    /// once. So does one that asks for a wait which `retry_after` leaves out.
     ///
     /// Each try has the whole [`timeout`](Self::timeout), and its access token
     /// the whole [`token_timeout`](Self::token_timeout). So with
@@ -2015,8 +2015,9 @@ impl VoidedPurchasesQuery {
     }
 
     /// Asks for the purchases from the given index on, for the indexed
-    /// paging of Google's reference. The pages of this list are reached with
-    /// [`page_token`](Self::page_token).
+    /// paging of Google's reference. Google Play gave the list from its start
+    /// all the same when this was tried in December 2026: the pages are reached
+    /// with [`page_token`](Self::page_token).
     pub fn start_index(mut self, index: u32) -> Self {
         self.start_index = Some(index);
         self

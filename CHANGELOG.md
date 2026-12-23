@@ -37,10 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `PushVerifier` renews Google's public keys ahead of time, in the last hour that
-  they are good for. When Google cannot be reached then, pushes still check out
-  until those keys run out. One push at a time renews the keys, and waits for
-  three seconds at most.
+- `PushVerifier` renews public keys that are good for more than two hours, as
+  Google's are, in their last hour. When Google cannot be reached then, pushes
+  still check out until those keys run out. One push at a time renews the keys,
+  and waits for three seconds at most.
 - Once three fetches of those keys in a row have failed, the pushes of the next
   ten seconds that need them fail at once. Each sent Google one more request.
 - With the credentials of the `gcp-auth` feature, the request after a `401` asks
