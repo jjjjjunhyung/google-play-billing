@@ -173,7 +173,7 @@ impl Session {
             config,
             client,
             raw,
-            report: Report::default(),
+            report: Report::start(),
             handled: HashSet::new(),
             leased: HashMap::new(),
             renewed: Instant::now(),

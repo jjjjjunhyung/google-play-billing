@@ -97,7 +97,7 @@ pub async fn run(
         },
     ];
 
-    let mut report = Report::default();
+    let mut report = Report::start();
     report.say("== push token");
     match given.verify(&push).await {
         Ok(token) => report.say(format!(

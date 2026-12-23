@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # The workflows name each action by its commit, and this proposes newer ones,
+  # all in one pull request. The crates are not here: weekly.yml tests with the
+  # newest that Cargo.toml allows, which is what a new user gets.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Time for others to notice a release that is not what it seems.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,0 +1,63 @@
+name: Weekly
+
+# Looks for what changes without a commit here: the API as Google documents it,
+# the versions of the dependencies a new user gets, and the advisories about
+# them. A run that fails has found something to do. A pull request that touches
+# this file or the tool it runs starts it as well.
+on:
+  schedule:
+    # Monday morning in Korea.
+    - cron: "17 23 * * 0"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/weekly.yml
+      - tools/gen_fixtures.py
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  google:
+    name: the API as Google documents it
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 tools/gen_fixtures.py
+      # Run the tool, and the tests say what the crate lacks. The revision
+      # moves on most days without a change to what the crate covers.
+      - name: Show what is new
+        run: |
+          git add --intent-to-add tests/fixtures
+          git diff --exit-code -- tests/fixtures ':!tests/fixtures/REVISION'
+
+  dependencies:
+    name: the newest dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Not held back to the Rust version in Cargo.toml: a new user may well have
+      # a newer one.
+      - run: cargo update --verbose
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
+      - run: cargo test --all-features
+
+  advisories:
+    name: advisories about the dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo install --locked cargo-audit
+      - run: cargo audit
+      - run: cargo audit --file tools/live-check/Cargo.lock
