@@ -59,13 +59,17 @@
 //!
 //! if let Notification::Subscription(change) = &notification.payload {
 //!     let purchase = app.subscriptions().get(&change.purchase_token).await?;
-//!     if purchase.grants_access() {
-//!         // Record the subscription for the user it belongs to.
-//!     }
+//!     let items: Vec<_> = purchase.items_granting_access().collect();
+//!     // Store the `product_id` and the `expiry_time` of each for the user the
+//!     // purchase belongs to, in place of what you stored for the token before.
+//!     // Once the subscription has ended, there are none.
 //! }
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! [Storing a subscription](purchases#storing-a-subscription) says more about
+//! what to keep of a purchase.
 //!
 //! # Times
 //!

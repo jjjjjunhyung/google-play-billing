@@ -87,7 +87,9 @@
 //!             // Store first. The acknowledgement comes after, and only if
 //!             // storing worked.
 //!             store_subscription(&change.purchase_token, &purchase).await?;
-//!             let product_id = purchase.line_items.first().and_then(|item| item.product_id.as_deref());
+//!             let product_id = purchase
+//!                 .items_granting_access()
+//!                 .find_map(|item| item.product_id.as_deref());
 //!             if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
 //!                 app.subscriptions()
 //!                     .acknowledge(product_id, &change.purchase_token)
@@ -116,8 +118,9 @@
 //!     Ok(())
 //! }
 //!
-//! /// Stores the purchase token and `purchase.grants_access()` for the user the
-//! /// purchase belongs to.
+//! /// Stores what a subscription gives its user now, in place of what was stored
+//! /// for the purchase token before: the product ID and the expiry time of each
+//! /// of `purchase.items_granting_access()`. Once it has ended there are none.
 //! async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchaseV2) -> Result<(), Error> {
 //!     // Find the user through `purchase.account_identifiers()`, or through your
 //!     // own record of `purchase.earlier_purchase_token()`. For a resubscription
@@ -129,6 +132,9 @@
 //!     todo!()
 //! }
 //! ```
+//!
+//! [Storing a subscription](crate::purchases#storing-a-subscription) says more
+//! about that.
 //!
 //! [authentication]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 //!

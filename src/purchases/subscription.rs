@@ -124,6 +124,10 @@ impl SubscriptionPurchaseV2 {
 
     /// Whether the purchase entitles the user to the subscription right now.
     ///
+    /// This is true for a purchase of any of your products. Ask
+    /// `grants_access_to` for one of them, and store what
+    /// `items_granting_access` returns.
+    ///
     /// See [`grants_access_at`](Self::grants_access_at). The purchase is a
     /// snapshot, so fetch it again rather than keeping it around.
     ///
@@ -193,43 +197,125 @@ impl SubscriptionPurchaseV2 {
         })
     }
 
-    /// Whether the purchase gives the user the product `product_id` right now.
+    /// The line items that entitle the user right now. The product ID and the
+    /// expiry time of each are what to store for the user: see
+    /// [Storing a subscription](crate::purchases#storing-a-subscription).
     ///
-    /// Ask this for each product your app sells rather than
-    /// [`grants_access`](Self::grants_access), which is true for a purchase
-    /// of any of them, the cheapest included.
-    ///
-    /// It does if one of its items is for the product, is the user's and has
-    /// not expired, by the rules of
+    /// An item does if it is the user's and has not expired, by the rules of
     /// [`items_granting_access_at`](Self::items_granting_access_at). At least
     /// one item of a purchase that is active or in its grace period has not
-    /// expired: that is what these states mean. So the item that expires last
-    /// gives access then, whatever the system clock shows, and the clock
-    /// decides for the others.
+    /// expired: that is what these states mean. So if all of them say when they
+    /// expire, the one that expires last has not, whatever the system clock
+    /// shows, and gives access if it is the user's. The clock decides for the
+    /// others.
     ///
     /// The purchase is a snapshot, so fetch it again rather than keeping it
     /// around.
     ///
     /// The method is not there on `wasm32-unknown-unknown`, where the standard
-    /// library has no clock. Look for the product in what
-    /// [`items_granting_access_at`](Self::items_granting_access_at) returns
-    /// for a time you give it.
+    /// library has no clock. Give the time to
+    /// [`items_granting_access_at`](Self::items_granting_access_at) there.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn items_granting_access(&self) -> impl Iterator<Item = &SubscriptionPurchaseLineItem> {
+        let goes_on = self.subscription_state != SubscriptionState::Canceled;
+        // An item that does not say when it expires may be the last.
+        let all_say_when = self
+            .line_items
+            .iter()
+            .all(|item| item.expiry_time.is_some());
+        let last = if goes_on && all_say_when {
+            self.expiry_time()
+        } else {
+            None
+        };
+        let now = clock::now();
+        self.items_until_they_expire().filter(move |item| {
+            item.expiry_time
+                .is_some_and(|expiry| expiry > now || Some(expiry) == last)
+        })
+    }
+
+    /// Whether the purchase gives the user the product `product_id` right now:
+    /// whether one of its
+    /// [`items_granting_access`](Self::items_granting_access) is for it.
+    ///
+    /// Ask this for each product your app sells rather than
+    /// [`grants_access`](Self::grants_access), which is true for a purchase
+    /// of any of them, the cheapest included.
+    ///
+    /// ```
+    /// use google_play_billing::purchases::SubscriptionPurchaseV2;
+    ///
+    /// # fn main() -> Result<(), serde_json::Error> {
+    /// let purchase: SubscriptionPurchaseV2 = serde_json::from_str(
+    ///     r#"{
+    ///         "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+    ///         "lineItems": [{
+    ///             "productId": "basic",
+    ///             "expiryTime": "2027-03-01T00:00:00Z",
+    ///             "latestSuccessfulOrderId": "GPA.3345-1234-5678-90123"
+    ///         }]
+    ///     }"#,
+    /// )?;
+    ///
+    /// assert!(purchase.grants_access());
+    /// assert!(purchase.grants_access_to("basic"));
+    /// assert!(!purchase.grants_access_to("premium"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The purchase is a snapshot, so fetch it again rather than keeping it
+    /// around.
+    ///
+    /// The method is not there on `wasm32-unknown-unknown`, where the standard
+    /// library has no clock. Give the time to
+    /// [`grants_access_to_at`](Self::grants_access_to_at) there.
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn grants_access_to(&self, product_id: &str) -> bool {
-        let expiry = self
-            .items_until_they_expire()
-            .filter(|item| item.product_id.as_deref() == Some(product_id))
-            .filter_map(|item| item.expiry_time)
-            .max();
-        expiry.is_some_and(|expiry| {
-            // An item that does not say when it expires may be the last.
-            let expires_last = self
-                .line_items
-                .iter()
-                .all(|other| other.expiry_time.is_some_and(|other| other <= expiry));
-            let goes_on = self.subscription_state != SubscriptionState::Canceled && expires_last;
-            goes_on || expiry > clock::now()
-        })
+        self.items_granting_access()
+            .any(|item| item.product_id.as_deref() == Some(product_id))
+    }
+
+    /// Whether the purchase gives the user the product `product_id` at `now`:
+    /// whether one of the
+    /// [`items_granting_access_at`](Self::items_granting_access_at) that time
+    /// is for it.
+    ///
+    /// The expiry time of an item decides here, also for a purchase that is
+    /// active. So this can tell that an answer you kept is out of date:
+    ///
+    /// ```
+    /// use google_play_billing::Timestamp;
+    /// use google_play_billing::purchases::SubscriptionPurchaseV2;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let kept_since_february: SubscriptionPurchaseV2 = serde_json::from_str(
+    ///     r#"{
+    ///         "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+    ///         "lineItems": [{
+    ///             "productId": "premium",
+    ///             "expiryTime": "2027-03-01T00:00:00Z",
+    ///             "latestSuccessfulOrderId": "GPA.3345-1234-5678-90123"
+    ///         }]
+    ///     }"#,
+    /// )?;
+    ///
+    /// let february: Timestamp = "2027-02-14T00:00:00Z".parse()?;
+    /// assert!(kept_since_february.grants_access_to_at("premium", february));
+    /// // It may have renewed since: fetch it again.
+    /// let march: Timestamp = "2027-03-14T00:00:00Z".parse()?;
+    /// assert!(!kept_since_february.grants_access_to_at("premium", march));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Ask `grants_access_to` of an answer that just came. There the state of
+    /// the purchase can count for more than the system clock:
+    /// `items_granting_access` says when.
+    pub fn grants_access_to_at(&self, product_id: &str, now: Timestamp) -> bool {
+        self.items_granting_access_at(now)
+            .any(|item| item.product_id.as_deref() == Some(product_id))
     }
 
     /// The identifiers that tie the purchase to an account in the app: those
@@ -261,6 +347,24 @@ impl SubscriptionPurchaseV2 {
     /// for a resubscription made in the Play Store after the subscription
     /// expired, the expired purchase.
     ///
+    /// ```
+    /// use std::collections::HashMap;
+    ///
+    /// use google_play_billing::purchases::SubscriptionPurchaseV2;
+    ///
+    /// /// The account a purchase belongs to. `accounts` is what your records
+    /// /// say of the purchase tokens they know.
+    /// fn account_of(
+    ///     purchase: &SubscriptionPurchaseV2,
+    ///     accounts: &HashMap<String, String>,
+    /// ) -> Option<String> {
+    ///     let attached = purchase
+    ///         .account_identifiers()
+    ///         .and_then(|identifiers| identifiers.obfuscated_external_account_id.clone());
+    ///     attached.or_else(|| accounts.get(purchase.earlier_purchase_token()?).cloned())
+    /// }
+    /// ```
+    ///
     /// It is for finding the user only. Whether the earlier purchase lost its
     /// access to this one is what
     /// [`replaced_purchase_token`](Self::replaced_purchase_token) says.
@@ -279,6 +383,20 @@ impl SubscriptionPurchaseV2 {
     ///
     /// Google asks that the old token give no more access, so stop granting
     /// access by it and move its user to this purchase.
+    ///
+    /// ```
+    /// use google_play_billing::purchases::{SubscriptionPurchaseV2, SubscriptionState};
+    ///
+    /// // The user changed to another plan.
+    /// let mut purchase = SubscriptionPurchaseV2::default();
+    /// purchase.linked_purchase_token = Some("old-token".to_owned());
+    ///
+    /// purchase.subscription_state = SubscriptionState::Pending;
+    /// assert_eq!(purchase.replaced_purchase_token(), None);
+    /// // It is paid for.
+    /// purchase.subscription_state = SubscriptionState::Active;
+    /// assert_eq!(purchase.replaced_purchase_token(), Some("old-token"));
+    /// ```
     ///
     /// It is `None` while this purchase waits for its payment, and for a
     /// pending purchase that was cancelled: then the linked purchase token
@@ -315,6 +433,25 @@ impl SubscriptionPurchaseV2 {
     /// instead. Each top-up of a prepaid plan is a new
     /// purchase with a purchase token of its own, and needs acknowledging
     /// like the first.
+    ///
+    /// Acknowledge a purchase of any of your products, not only of the one
+    /// your code looks for, with the ID of a product it gives:
+    ///
+    /// ```
+    /// use google_play_billing::purchases::SubscriptionPurchaseV2;
+    ///
+    /// /// The product ID to acknowledge a purchase with. `None` if it needs no
+    /// /// acknowledgement, and also if it needs one but gives the user nothing.
+    /// /// Google Play refunds that one if it stays unacknowledged.
+    /// fn to_acknowledge(purchase: &SubscriptionPurchaseV2) -> Option<&str> {
+    ///     if !purchase.needs_acknowledgement() {
+    ///         return None;
+    ///     }
+    ///     purchase
+    ///         .items_granting_access()
+    ///         .find_map(|item| item.product_id.as_deref())
+    /// }
+    /// ```
     pub fn needs_acknowledgement(&self) -> bool {
         self.acknowledgement_state == AcknowledgementState::Pending
             && matches!(
@@ -1015,7 +1152,7 @@ OutOfAppPurchaseContext {
 }
 
 /// The clock [`SubscriptionPurchaseV2::grants_access`] and
-/// [`SubscriptionPurchaseV2::grants_access_to`] read.
+/// [`SubscriptionPurchaseV2::items_granting_access`] read.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 mod clock {
     use std::time::SystemTime;
