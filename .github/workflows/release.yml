@@ -1,0 +1,105 @@
+name: Release
+
+# Publishes the version that a pushed tag names, such as v0.3.1. The checks
+# run on the tagged commit, a maintainer approves the environment `release`,
+# the crate goes to crates.io, and its section of the changelog becomes a
+# GitHub release. No token is kept for it: this file and this environment have
+# to be set as a trusted publisher in the settings of the crate on crates.io.
+# A version can be yanked later, but never replaced.
+#
+# A job that failed can be run again from the page of the run. If crates.io has
+# the version though the job that publishes it failed, only the GitHub release
+# is missing: tools/release_notes.py prints its text.
+on:
+  push:
+    tags: ["v*"]
+
+# One release at a time, and none is stopped halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: CI
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The history, to look for the commit on main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The commit is on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - name: Cargo.toml and the changelog are ready for the tag
+        id: notes
+        run: |
+          python3 tools/release_notes.py "$GITHUB_REF_NAME" > "$GITHUB_STEP_SUMMARY"
+          notes="$(jq --raw-input --slurp . "$GITHUB_STEP_SUMMARY")"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+      - run: cargo package --locked
+
+  publish:
+    name: crates.io
+    needs: [ci, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Waits here for the approval.
+    environment: release
+    permissions:
+      contents: read
+      # To show crates.io that the request comes from this job.
+      id-token: write
+    steps:
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      # The last thing before the crate goes out, because it fails if the tag
+      # has moved since it started this run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The job `package` has built the crate. Building it here too would run
+      # code of its dependencies next to the token.
+      - run: cargo publish --locked --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  github-release:
+    name: GitHub release
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # To create the release.
+      contents: write
+    steps:
+      # No action here, not even the checkout: it would get the token too.
+      - name: The tag still names the commit that was published
+        run: |
+          # Below an annotated tag, git lists the commit it names as tag^{}.
+          commit="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF*" |
+            awk -v tag="$GITHUB_REF" '$2 == tag || $2 == tag "^{}" { commit = $1 }
+              END { print commit }')"
+          test "$commit" = "$GITHUB_SHA"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ fromJSON(needs.package.outputs.notes) }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes "$NOTES"

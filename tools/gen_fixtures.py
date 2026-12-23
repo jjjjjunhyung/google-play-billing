@@ -10,6 +10,11 @@ wrong type, shows up as a difference.
 It also writes enum_values.json, the constants the document lists for every
 enum field of those resources. The tests check that each has a named variant.
 
+And it writes methods.json: for each method of the parts of the API the crate
+covers, where a call goes, its query parameters, and the types it takes and
+gives, unless they have no members. The tests hold the calls of the crate
+against it, so a method or a parameter that is new shows up too.
+
 The document says nothing about the real-time developer notifications. Their
 type codes come from Google's reference of them, a web page, and are written
 to rtdn_codes.json. The tests check that the crate names the same codes.
@@ -50,6 +55,7 @@ ROOTS = {
     "ExternalTransaction": "external_transaction.full.json",
     "RefundExternalTransactionRequest": "refund_external_transaction_request.full.json",
 }
+RESOURCES = ["externaltransactions", "orders", "purchases"]
 OUT_DIR = pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
 
@@ -122,6 +128,36 @@ def collect_enums(schemas, label, node, visited, found):
         collect_enums(schemas, f"{label}.{name}", child, visited, found)
 
 
+def type_with_members(schemas, node):
+    """The name of the type a method takes or gives, if it has any members."""
+    if node and schemas[node["$ref"]].get("properties"):
+        return node["$ref"]
+    return None
+
+
+def query_parameters(method):
+    """The query parameters of a method, with all but their descriptions."""
+    return {
+        name: {key: node[key] for key in node if key not in ("description", "location")}
+        for name, node in method.get("parameters", {}).items()
+        if node["location"] == "query"
+    }
+
+
+def collect_methods(schemas, resource, found):
+    """Records the methods of a resource and of the resources under it."""
+    for method in resource.get("methods", {}).values():
+        found[method["id"]] = {
+            "httpMethod": method["httpMethod"],
+            "path": method.get("flatPath", method["path"]),
+            "query": query_parameters(method),
+            "request": type_with_members(schemas, method.get("request")),
+            "response": type_with_members(schemas, method.get("response")),
+        }
+    for child in resource.get("resources", {}).values():
+        collect_methods(schemas, child, found)
+
+
 def notification_codes(page):
     """The type codes of the notifications, by name.
 
@@ -150,6 +186,12 @@ def main(argv):
     text = json.dumps(enums, indent=2, sort_keys=True) + "\n"
     (OUT_DIR / "enum_values.json").write_text(text, encoding="utf-8")
     print(f"enum_values.json: {len(enums)} enum fields")
+    methods = {}
+    for name in RESOURCES:
+        collect_methods(schemas, discovery["resources"][name], methods)
+    text = json.dumps(methods, indent=2, sort_keys=True) + "\n"
+    (OUT_DIR / "methods.json").write_text(text, encoding="utf-8")
+    print(f"methods.json: {len(methods)} methods")
     text = json.dumps(codes, indent=2, sort_keys=True) + "\n"
     (OUT_DIR / "rtdn_codes.json").write_text(text, encoding="utf-8")
     print(f"rtdn_codes.json: {len(codes)} codes")

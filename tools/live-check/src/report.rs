@@ -271,6 +271,22 @@ pub struct Report {
 }
 
 impl Report {
+    /// Starts a report with what the run checks: the version of the crate, and
+    /// the API revision it mirrors.
+    pub fn start() -> Self {
+        let version = include_str!("../Cargo.lock")
+            .lines()
+            .skip_while(|line| *line != "name = \"google-play-billing\"")
+            .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+            .expect("the lock file names the crate");
+        let revision = include_str!("../../../tests/fixtures/REVISION").trim();
+        let mut report = Self::default();
+        report.say(format!(
+            "google-play-billing {version}, API revision {revision}"
+        ));
+        report
+    }
+
     /// Prints a line and keeps it.
     pub fn say(&mut self, line: impl Into<String>) {
         let line = line.into();
