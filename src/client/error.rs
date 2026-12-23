@@ -245,6 +245,25 @@ impl ApiError {
     /// an app that sent the token gets nothing for it, and a notification that
     /// names it can be dropped.
     ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::SubscriptionPurchaseV2;
+    ///
+    /// /// The subscription under a token an app sent, if there is one.
+    /// async fn find(
+    ///     client: &Client,
+    ///     purchase_token: &str,
+    /// ) -> Result<Option<SubscriptionPurchaseV2>, Error> {
+    ///     let subscriptions = client.app("com.example.app").subscriptions();
+    ///     match subscriptions.get(purchase_token).await {
+    ///         Ok(purchase) => Ok(Some(purchase)),
+    ///         Err(Error::Api(error)) if error.is_invalid_purchase_token() => Ok(None),
+    ///         // Says nothing about the purchase: ask again later.
+    ///         Err(error) => Err(error),
+    ///     }
+    /// }
+    /// ```
+    ///
     /// Only the errors of [`Subscriptions::get`](super::Subscriptions::get)
     /// and [`Products::get`](super::Products::get) can say so. For any other
     /// request this is false, since the same reason means something else
@@ -354,6 +373,9 @@ impl ApiError {
     /// Whether the same request may succeed later: the status is 429 Too Many
     /// Requests or a server error (500, 502, 503 or 504), or the request met
     /// [another change](Self::is_concurrent_update) of the same purchase.
+    ///
+    /// [Failures](crate::client#failures) shows how to try again, and which
+    /// requests not to send a second time.
     pub fn is_retryable(&self) -> bool {
         matches!(self.status, 429 | 500 | 502 | 503 | 504) || self.is_concurrent_update()
     }

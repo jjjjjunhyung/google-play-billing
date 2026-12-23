@@ -23,6 +23,8 @@ pub struct VoidedPurchasesListResponse {
 
 impl VoidedPurchasesListResponse {
     /// The token that asks for the next page. `None` on the last page.
+    ///
+    /// `VoidedPurchases::list` of the client shows how to go through the pages.
     pub fn next_page_token(&self) -> Option<&str> {
         self.token_pagination
             .as_ref()

@@ -111,9 +111,16 @@ async fn handle(client: &Client, notification: &DeveloperNotification) -> Result
             let Some(purchase) = found(fetched)? else {
                 return Ok(());
             };
+            // What a backend stores, in place of what it stored before. Once
+            // the subscription has ended there are none.
+            for item in purchase.items_granting_access() {
+                if let (Some(product_id), Some(expiry)) = (&item.product_id, item.expiry_time) {
+                    println!("subscription: gives {product_id} until {expiry}");
+                }
+            }
             println!(
-                "subscription: gives access {}, needs acknowledgement {}",
-                purchase.grants_access(),
+                "subscription: {}, needs acknowledgement {}",
+                purchase.subscription_state,
                 purchase.needs_acknowledgement(),
             );
         }

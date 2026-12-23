@@ -57,28 +57,44 @@ fn client() -> Result<Client, Error> {
 
 /// Verifies an in-app purchase of a one-time product.
 async fn verify_purchase(client: &Client, purchase_token: &str) -> Result<(), Error> {
-    let app = client.app("com.example.app");
-    let purchase = app.products().get(purchase_token).await?;
+    let products = client.app("com.example.app").products();
+    let purchase = products.get(purchase_token).await?;
     // Not while the payment is pending, and not once it was cancelled.
-    if purchase.is_purchased() {
-        // Give the products the purchase names to the user it belongs to, and
-        // store that. Then `consume` the purchase, or `acknowledge` it if the
-        // product is bought only once.
+    if !purchase.is_purchased() {
+        return Ok(());
+    }
+    for item in &purchase.product_line_item {
+        let Some(product_id) = item.product_id.as_deref() else { continue };
+        // Give `product_id` to the user the purchase belongs to, and store the
+        // token with it: a purchase gives it once.
+
+        // Only then tell Google Play, or it refunds the purchase.
+        if purchase.needs_acknowledgement() {
+            match product_id {
+                // Can be bought again once it is consumed.
+                "coins" => products.consume(product_id, purchase_token).await?,
+                // Is bought once.
+                _ => products.acknowledge(product_id, purchase_token).await?,
+            }
+        }
     }
     Ok(())
 }
 
 /// Verifies the purchase of a Google Play subscription.
 async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<(), Error> {
-    let app = client.app("com.example.app");
-    let purchase = app.subscriptions().get(purchase_token).await?;
+    let subscriptions = client.app("com.example.app").subscriptions();
+    let purchase = subscriptions.get(purchase_token).await?;
     // A cancelled subscription gives access until it expires.
-    if purchase.grants_access_to("premium") {
-        // Give `premium` to the user the purchase belongs to, and store that.
-        // Only then acknowledge it, or Google Play refunds it.
-        if purchase.needs_acknowledgement() {
-            app.subscriptions().acknowledge("premium", purchase_token).await?;
-        }
+    let items: Vec<_> = purchase.items_granting_access().collect();
+    // Store the `product_id` and the `expiry_time` of each for the user the
+    // purchase belongs to, in place of what you stored for the token before. Once
+    // the subscription has ended, there are none.
+
+    // Only then acknowledge what you gave, or Google Play refunds the purchase.
+    let product_id = items.iter().find_map(|item| item.product_id.as_deref());
+    if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
+        subscriptions.acknowledge(product_id, purchase_token).await?;
     }
     Ok(())
 }
@@ -97,6 +113,8 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
 - **A subscription can hold several products**, with add-ons or a change of plan
   under way. `grants_access_to` answers for one product, `grants_access` for any
   of them.
+- **Once an expiry time you stored is past, fetch the subscription again** before
+  you turn the user away: it may have renewed.
 - **A test purchase costs nothing.** It has a `test_purchase_context`, or a
   `test_purchase` if it is a subscription.
 
@@ -119,8 +137,9 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
     match &notification.payload {
         Notification::Subscription(change) => {
             let purchase = app.subscriptions().get(&change.purchase_token).await?;
-            // Store `purchase.grants_access()` for its user. Only then
-            // acknowledge the purchase, if it `needs_acknowledgement()`.
+            // Store what `purchase.items_granting_access()` gives its user now,
+            // also when that is nothing any more. Only then acknowledge the
+            // purchase, if it `needs_acknowledgement()`.
         }
         Notification::OneTimeProduct(change) => {
             let purchase = app.products().get(&change.purchase_token).await?;
@@ -162,6 +181,8 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
   it. `refund_and_revoke` also takes back what is not consumed.
 - [`voided_purchases().list`] lists the purchases Google Play recorded as voided in
   the last 30 days.
+- [`examples/reconcile_orders.rs`](examples/reconcile_orders.rs) finds the refunds
+  among the orders you have on record.
 
 ## Why not call the API yourself
 
@@ -186,7 +207,7 @@ next:
 
 - [Failures and retries](https://docs.rs/google-play-billing/latest/google_play_billing/client/index.html#failures)
 - [Credentials and permissions](https://docs.rs/google-play-billing/latest/google_play_billing/client/index.html#credentials)
-- [Storing a purchase for its user](https://docs.rs/google-play-billing/latest/google_play_billing/rtdn/index.html#push-subscriptions)
+- [Storing a subscription](https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#storing-a-subscription)
 - [Refund reviews](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Orders.html#method.review_refund)
 - [External transactions](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ExternalTransactions.html)
 - [Your own HTTP client](https://docs.rs/google-play-billing/latest/google_play_billing/client/trait.Transport.html), for a proxy,

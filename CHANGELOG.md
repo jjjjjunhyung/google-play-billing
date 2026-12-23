@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ApiError::operation` tells which method of the API answered with the error.
+- `SubscriptionPurchaseV2::items_granting_access` returns the items that give
+  the user access now, by the rules of `grants_access_to`: what to store for the
+  user. It reads the clock, so it is not there on `wasm32-unknown-unknown`.
+- `SubscriptionPurchaseV2::grants_access_to_at` tells whether a subscription gives
+  the user one product at a time you name. The expiry time decides there for an
+  active subscription too, so it tells when an answer you kept is out of date.
+- The example `reconcile_orders` finds the refunds among the orders on record,
+  also those that no notification tells of.
+- "Storing a subscription" in the documentation of `purchases` says what to keep
+  of a purchase, and each method of the client that sends a request has an
+  example.
 
 ### Changed
 
@@ -36,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output nor in its source. A purchase token could end up in a log that way. For
   JSON that could not be read, the source names the member, the line and the
   column instead.
+- The examples in the README and the documentation stored whether a subscription
+  gives access, and not to which product. The one in the README acknowledged
+  only the product it looked for, so that Google Play would have refunded a
+  purchase of any other. They store each product with its expiry time now, also
+  when none is left, and acknowledge with a product ID of the purchase.
+- The documentation of plan transitions says how soon a license tester can
+  schedule one, and until when cancel it.
 
 ## [0.3.0] - 2026-12-23
 

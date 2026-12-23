@@ -1391,3 +1391,79 @@ fn tells_which_product_a_subscription_gives_access_to() {
     assert!(!unknown.grants_access_to("add_on"));
     assert!(!unknown.grants_access_to("basic"));
 }
+
+#[test]
+fn lists_the_items_that_give_access_now_by_the_state_and_the_clock() {
+    let item = |product: &str, order: &str, expiry: &str| json!({ "productId": product, "latestSuccessfulOrderId": order, "expiryTime": expiry });
+    let products = |state: &str, items: &[Value]| -> Vec<String> {
+        subscription(json!({ "subscriptionState": state, "lineItems": items }))
+            .items_granting_access()
+            .filter_map(|item| item.product_id.clone())
+            .collect()
+    };
+    let (earlier, past) = ("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z");
+    let later = "2199-01-01T00:00:00Z";
+
+    let running = [
+        item("base", "GPA.1", later),
+        item("add_on", "GPA.2", later),
+        item("removed", "GPA.3", past),
+        item("next", "", later),
+    ];
+    // The clock is past every expiry time.
+    let renewing = [
+        item("base", "GPA.1", past),
+        item("add_on", "GPA.2", past),
+        item("removed", "GPA.3", earlier),
+        item("next", "", past),
+    ];
+    for state in [
+        "SUBSCRIPTION_STATE_ACTIVE",
+        "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+    ] {
+        assert_eq!(products(state, &running), ["base", "add_on"], "{state}");
+        assert_eq!(products(state, &renewing), ["base", "add_on"], "{state}");
+    }
+    let canceled = "SUBSCRIPTION_STATE_CANCELED";
+    assert_eq!(products(canceled, &running), ["base", "add_on"]);
+    assert!(products(canceled, &renewing).is_empty());
+    for state in [
+        "SUBSCRIPTION_STATE_PENDING",
+        "SUBSCRIPTION_STATE_PAUSED",
+        "SUBSCRIPTION_STATE_ON_HOLD",
+        "SUBSCRIPTION_STATE_EXPIRED",
+        "SUBSCRIPTION_STATE_NOT_KNOWN_YET",
+    ] {
+        assert!(products(state, &running).is_empty(), "{state}");
+    }
+}
+
+#[test]
+fn tells_which_product_a_subscription_gives_access_to_at_a_time() {
+    let purchase = subscription(json!({
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "lineItems": [
+            {
+                "productId": "base",
+                "expiryTime": "2020-07-01T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.1",
+            },
+            {
+                "productId": "add_on",
+                "expiryTime": "2020-06-15T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.2",
+            },
+            // The product that is to replace the base item later.
+            { "productId": "next", "expiryTime": "2020-07-01T00:00:00Z" },
+        ],
+    }));
+    let given = |now: &str| {
+        ["base", "add_on", "next"].map(|product| purchase.grants_access_to_at(product, time(now)))
+    };
+
+    assert_eq!(given("2020-06-01T00:00:00Z"), [true, true, false]);
+    assert_eq!(given("2020-06-20T00:00:00Z"), [true, false, false]);
+    // The time decides, although the purchase was active when it was fetched.
+    assert_eq!(given("2020-07-01T00:00:00Z"), [false, false, false]);
+    assert!(purchase.grants_access_to("base"));
+}

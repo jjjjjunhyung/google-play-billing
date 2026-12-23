@@ -20,12 +20,16 @@
 //! let app = client.app("com.example.app");
 //!
 //! let purchase = app.subscriptions().get("purchase-token").await?;
-//! // Store the purchase and `purchase.grants_access()` for the user it
-//! // belongs to, and only then acknowledge it.
+//! // Store the product ID and the expiry time of each of
+//! // `purchase.items_granting_access()` for the user the purchase belongs to,
+//! // also when there are none any more. Only then acknowledge it.
 //! record(&purchase).await?;
-//! if purchase.needs_acknowledgement() {
+//! let product_id = purchase
+//!     .items_granting_access()
+//!     .find_map(|item| item.product_id.as_deref());
+//! if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
 //!     app.subscriptions()
-//!         .acknowledge("monthly001", "purchase-token")
+//!         .acknowledge(product_id, "purchase-token")
 //!         .await?;
 //! }
 //! # Ok(())
@@ -973,6 +977,25 @@ impl<'a> Subscriptions<'a> {
     ///
     /// A token that is not one of a subscription of the app fails with an
     /// error that [`ApiError::is_invalid_purchase_token`] tells.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// /// Prints what a subscription gives its user now, and until when.
+    /// async fn show(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     let subscriptions = client.app("com.example.app").subscriptions();
+    ///     let purchase = subscriptions.get(purchase_token).await?;
+    ///     for item in purchase.items_granting_access() {
+    ///         if let (Some(product_id), Some(expiry)) = (&item.product_id, item.expiry_time) {
+    ///             println!("{product_id} until {expiry}");
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// [Storing a subscription](crate::purchases#storing-a-subscription) says
+    /// what to keep of the answer.
     pub fn get(self, purchase_token: &str) -> Call<'a, SubscriptionPurchaseV2> {
         let url = Argument::PurchaseToken
             .check(purchase_token)
@@ -1004,6 +1027,31 @@ impl<'a> Subscriptions<'a> {
     /// subscription with add-ons", yet the ID is a required part of the path
     /// and the reference shows no request without it. So this method always
     /// sends the ID it is given.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::SubscriptionPurchaseV2;
+    ///
+    /// /// Acknowledges a purchase that is stored for its user.
+    /// async fn acknowledge(
+    ///     client: &Client,
+    ///     purchase: &SubscriptionPurchaseV2,
+    ///     purchase_token: &str,
+    /// ) -> Result<(), Error> {
+    ///     // The purchase says which product it is of.
+    ///     let product_id = purchase
+    ///         .items_granting_access()
+    ///         .find_map(|item| item.product_id.as_deref());
+    ///     if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
+    ///         client
+    ///             .app("com.example.app")
+    ///             .subscriptions()
+    ///             .acknowledge(product_id, purchase_token)
+    ///             .await?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1118,6 +1166,21 @@ impl<'a> Subscriptions<'a> {
     /// restore the subscription, and whether the commitment of an installment
     /// plan is still charged: see [`CancellationType`](crate::purchases::CancellationType).
     ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::{CancellationContext, CancellationType};
+    ///
+    /// /// Stops the renewals of a user who asked for that outside the Play Store.
+    /// async fn stop_renewals(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     let context = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+    ///     client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .cancel(purchase_token, &context)
+    ///         .await
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidArgument`] before anything is sent, for a package name
@@ -1219,6 +1282,29 @@ impl<'a> Subscriptions<'a> {
     /// A [dry run](DeferralContext::dry_run) answers the same and changes
     /// nothing.
     ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::DeferralContext;
+    ///
+    /// /// Gives a subscriber a week for free.
+    /// async fn give_a_week(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     let subscriptions = client.app("com.example.app").subscriptions();
+    ///     let purchase = subscriptions.get(purchase_token).await?;
+    ///     // The deferral holds for the purchase as it was fetched.
+    ///     let etag = purchase.etag.unwrap_or_default();
+    ///     let a_week = Duration::from_secs(7 * 24 * 60 * 60);
+    ///     let deferred = subscriptions
+    ///         .defer(purchase_token, &DeferralContext::new(a_week, etag))
+    ///         .await?;
+    ///     for item in deferred.item_expiry_time_details {
+    ///         // Store the new `item.expiry_time` of `item.product_id`.
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
     /// If the answer cannot be read, the error does not tell whether the
     /// deferral took place. Fetch the purchase to see when it expires, or send
     /// the same request again: a deferral changes the `etag` of the purchase,
@@ -1241,9 +1327,34 @@ impl<'a> Subscriptions<'a> {
     /// of its plan (`purchases.subscriptionsv2.schedulePlanTransition`).
     ///
     /// The item moves at its first renewal at or after the time the request
-    /// names, which Google Play wants 30 to 397 days ahead. Google Play
-    /// refuses the request while a transition of the item is scheduled or
-    /// in progress. The answer describes the transition as it is scheduled.
+    /// names, which Google Play wants 30 to 397 days ahead. For a purchase of
+    /// a license tester, whose billing periods last minutes, ten minutes ahead
+    /// are enough. Google Play refuses the request while a transition of the
+    /// item is scheduled or in progress. The answer describes the transition as
+    /// it is scheduled.
+    ///
+    /// ```no_run
+    /// use google_play_billing::Timestamp;
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::SchedulePlanTransitionRequest;
+    ///
+    /// /// Moves a student to the regular plan once their studies end, unless they
+    /// /// show until then that they go on.
+    /// async fn end_student_plan(
+    ///     client: &Client,
+    ///     purchase_token: &str,
+    ///     studies_end: Timestamp,
+    /// ) -> Result<(), Error> {
+    ///     let request = SchedulePlanTransitionRequest::tentative("student_plan", studies_end);
+    ///     let scheduled = client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .schedule_plan_transition(purchase_token, &request)
+    ///         .await?;
+    ///     println!("{:?}", scheduled.plan_transition_details);
+    ///     Ok(())
+    /// }
+    /// ```
     ///
     /// If the answer cannot be read, the error does not tell whether the
     /// transition was scheduled. Fetch the purchase to see its
@@ -1266,7 +1377,26 @@ impl<'a> Subscriptions<'a> {
     ///
     /// Only a [tentative](SchedulePlanTransitionRequest::tentative)
     /// transition can be cancelled, and only until Google Play has made the
-    /// renewal order of the billing period the item was to move in.
+    /// renewal order of the billing period the item was to move in. For a
+    /// purchase of a license tester that is up to a minute before the item
+    /// moves.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::CancelPlanTransitionRequest;
+    ///
+    /// /// Leaves a user on the student plan who showed that they still study.
+    /// async fn keep_student_plan(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .cancel_plan_transition(
+    ///             purchase_token,
+    ///             &CancelPlanTransitionRequest::new("student_plan"),
+    ///         )
+    ///         .await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1311,6 +1441,19 @@ impl<'a> Subscriptions<'a> {
     /// [`developer_targeted_offers`](crate::purchases::SubscriptionPurchaseLineItem::developer_targeted_offers)
     /// of the purchase list what is targeted.
     ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// /// Lets a user who is about to leave have the offer `stay-for-less`.
+    /// async fn ask_to_stay(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .activate_offer_targeting(purchase_token, "stay-for-less")
+    ///         .await
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidArgument`] before anything is sent, for a package name
@@ -1336,6 +1479,19 @@ impl<'a> Subscriptions<'a> {
 
     /// Takes an offer back from the user of one subscription purchase
     /// (`purchases.subscriptionsv2.deactivateOfferTargeting`).
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// /// Ends the time in which a user could have the offer `stay-for-less`.
+    /// async fn end_offer(client: &Client, purchase_token: &str) -> Result<(), Error> {
+    ///     client
+    ///         .app("com.example.app")
+    ///         .subscriptions()
+    ///         .deactivate_offer_targeting(purchase_token, "stay-for-less")
+    ///         .await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1416,6 +1572,25 @@ impl<'a> Products<'a> {
     ///
     /// A token that is not one of a one-time product of the app fails with an
     /// error that [`ApiError::is_invalid_purchase_token`] tells.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// /// Whether the user bought the product `product_id` with a purchase. Not
+    /// /// while its payment is pending, and not once it was cancelled. A test
+    /// /// purchase counts too.
+    /// async fn bought(
+    ///     client: &Client,
+    ///     product_id: &str,
+    ///     purchase_token: &str,
+    /// ) -> Result<bool, Error> {
+    ///     let products = client.app("com.example.app").products();
+    ///     let purchase = products.get(purchase_token).await?;
+    ///     let mut items = purchase.product_line_item.iter();
+    ///     Ok(purchase.is_purchased()
+    ///         && items.any(|item| item.product_id.as_deref() == Some(product_id)))
+    /// }
+    /// ```
     pub fn get(self, purchase_token: &str) -> Call<'a, ProductPurchaseV2> {
         let url = Argument::PurchaseToken
             .check(purchase_token)
@@ -1433,6 +1608,31 @@ impl<'a> Products<'a> {
 
     /// Acknowledges a purchase of a product that is not consumed
     /// (`purchases.products.acknowledge`).
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::ProductPurchaseV2;
+    ///
+    /// /// Acknowledges a purchase of what a user buys once, when it is stored
+    /// /// that they have it.
+    /// async fn acknowledge(
+    ///     client: &Client,
+    ///     purchase: &ProductPurchaseV2,
+    ///     purchase_token: &str,
+    /// ) -> Result<(), Error> {
+    ///     // The purchase says which product it is of.
+    ///     let mut items = purchase.product_line_item.iter();
+    ///     let product_id = items.find_map(|item| item.product_id.as_deref());
+    ///     if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), product_id) {
+    ///         client
+    ///             .app("com.example.app")
+    ///             .products()
+    ///             .acknowledge(product_id, purchase_token)
+    ///             .await?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1463,6 +1663,34 @@ impl<'a> Products<'a> {
     /// Consumes a purchase of a consumable product, so that the user can buy
     /// it again (`purchases.products.consume`). This also acknowledges the
     /// purchase.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::purchases::ProductPurchaseV2;
+    ///
+    /// /// Tells Google Play that the user has what they bought, when that is
+    /// /// stored with the purchase token.
+    /// async fn settle(
+    ///     client: &Client,
+    ///     purchase: &ProductPurchaseV2,
+    ///     purchase_token: &str,
+    /// ) -> Result<(), Error> {
+    ///     if !purchase.needs_acknowledgement() {
+    ///         return Ok(());
+    ///     }
+    ///     let products = client.app("com.example.app").products();
+    ///     for item in &purchase.product_line_item {
+    ///         match item.product_id.as_deref() {
+    ///             // Can be bought again once it is consumed.
+    ///             Some("coins") => products.consume("coins", purchase_token).await?,
+    ///             // Is bought once.
+    ///             Some(product_id) => products.acknowledge(product_id, purchase_token).await?,
+    ///             None => {}
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1695,6 +1923,20 @@ pub struct Orders<'a> {
 
 impl<'a> Orders<'a> {
     /// Fetches an order (`orders.get`).
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::orders::OrderState;
+    ///
+    /// /// Whether the buyer got the money for an order back, or a part of it.
+    /// async fn was_refunded(client: &Client, order_id: &str) -> Result<bool, Error> {
+    ///     let order = client.app("com.example.app").orders().get(order_id).await?;
+    ///     Ok(matches!(
+    ///         order.state,
+    ///         OrderState::Refunded | OrderState::PartiallyRefunded
+    ///     ))
+    /// }
+    /// ```
     pub fn get(self, order_id: &str) -> Call<'a, Order> {
         let url = Argument::OrderId
             .check(order_id)
@@ -1708,6 +1950,29 @@ impl<'a> Orders<'a> {
     /// others the call fails with [`Error::InvalidArgument`] before anything
     /// is sent. Google Play fails the whole request if one of the orders is
     /// not found or belongs to another app.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::orders::OrderState;
+    ///
+    /// /// Prints which of the orders were refunded.
+    /// async fn refunded(client: &Client, order_ids: &[String]) -> Result<(), Error> {
+    ///     let orders = client.app("com.example.app").orders();
+    ///     for batch in order_ids.chunks(1000) {
+    ///         for order in orders.batch_get(batch).await? {
+    ///             if order.state == OrderState::Refunded {
+    ///                 println!("{}", order.order_id.unwrap_or_default());
+    ///             }
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// The example [`reconcile_orders`] looks for refunds this way, and gets
+    /// past an order that is not found.
+    ///
+    /// [`reconcile_orders`]: https://github.com/jjjjjunhyung/google-play-billing/blob/main/examples/reconcile_orders.rs
     pub fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Call<'a, Vec<Order>> {
         let url = self.batch_get_url(order_ids);
         self.app
@@ -1783,6 +2048,15 @@ impl<'a> Orders<'a> {
     /// subscription takes no further payments. A product the app has
     /// already consumed is for the app to take back. A voided purchase
     /// notification follows.
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// async fn undo_purchase(client: &Client, order_id: &str) -> Result<(), Error> {
+    ///     let orders = client.app("com.example.app").orders();
+    ///     orders.refund_and_revoke(order_id).await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -2081,6 +2355,20 @@ impl<'a> ExternalTransactions<'a> {
 
     /// Fetches a transaction by the ID it was reported with
     /// (`externaltransactions.getexternaltransaction`).
+    ///
+    /// ```no_run
+    /// use google_play_billing::client::{Client, Error};
+    ///
+    /// /// Prints what Google Play holds of a transaction that was reported.
+    /// async fn show(client: &Client, id: &str) -> Result<(), Error> {
+    ///     let transactions = client.app("com.example.app").external_transactions();
+    ///     let transaction = transactions.get(id).await?;
+    ///     println!("{}", transaction.transaction_state);
+    ///     // What is left of the amount after refunds.
+    ///     println!("{:?}", transaction.current_pre_tax_amount);
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn get(self, external_transaction_id: &str) -> Call<'a, ExternalTransaction> {
         let url = Argument::ExternalTransactionId
             .check(external_transaction_id)
@@ -2106,6 +2394,23 @@ impl<'a> ExternalTransactions<'a> {
     /// without an answer may have been recorded all the same: fetch the
     /// transaction to see what is left of it before you report the refund
     /// again.
+    ///
+    /// ```no_run
+    /// use google_play_billing::Timestamp;
+    /// use google_play_billing::client::{Client, Error};
+    /// use google_play_billing::external_transactions::{Price, RefundExternalTransactionRequest};
+    ///
+    /// /// Reports that half of the ₩10,000 before tax went back to the buyer.
+    /// async fn report_refund(client: &Client, refunded: Timestamp) -> Result<(), Error> {
+    ///     let half = Price::new(5_000_000_000, "KRW");
+    ///     let refund = RefundExternalTransactionRequest::partial(refunded, "refund-1", half);
+    ///     client
+    ///         .app("com.example.app")
+    ///         .external_transactions()
+    ///         .refund("order-1001", &refund)
+    ///         .await
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
