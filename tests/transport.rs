@@ -2,7 +2,7 @@
 
 #![cfg(feature = "client")]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -431,6 +431,120 @@ async fn names_each_request_by_the_method_it_calls() {
             ),
         ]
     );
+}
+
+/// A path without the names in its braces: Google's discovery document and
+/// its reference give the same placeholder different ones.
+fn without_names(path: &str) -> String {
+    path.split('{')
+        .map(|part| part.split_once('}').map_or(part, |(_, rest)| rest))
+        .collect::<Vec<_>>()
+        .join("{}")
+}
+
+/// The calls are held against the discovery document: the crate has every
+/// method for purchases, orders and external transactions, sends it where the
+/// document says, and knows its query parameters and the types it takes and
+/// gives.
+#[tokio::test]
+async fn calls_the_methods_google_documents() {
+    let mut documented: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("fixtures/methods.json")).unwrap();
+    // The crate has the version 2 of these.
+    for id in [
+        "androidpublisher.purchases.products.get",
+        "androidpublisher.purchases.subscriptions.cancel",
+        "androidpublisher.purchases.subscriptions.defer",
+    ] {
+        assert!(documented.remove(id).is_some(), "{id}");
+    }
+
+    let fake = Fake::with_status(200, "{}");
+    let client = client_with(&fake);
+    call_each_method(&client).await;
+    // And with the query parameters those calls leave out.
+    let app = client.app(PACKAGE);
+    let query = VoidedPurchasesQuery::new()
+        .start_time("2026-06-01T00:00:00Z".parse().unwrap())
+        .end_time("2026-06-02T00:00:00Z".parse().unwrap())
+        .max_results(50)
+        .start_index(10)
+        .page_token("page-2")
+        .with_subscriptions()
+        .with_quantity_based_partial_refunds();
+    app.voided_purchases().list(&query).await.unwrap();
+    app.orders().refund_and_revoke("GPA.1111").await.unwrap();
+
+    let mut called: BTreeMap<String, (String, String, BTreeSet<String>)> = BTreeMap::new();
+    for request in fake.requests().iter() {
+        let operation = request.extensions().get::<Operation>().unwrap();
+        let (_, _, parameters) = called.entry(operation.id().to_owned()).or_insert((
+            request.method().to_string(),
+            without_names(operation.path_template()),
+            BTreeSet::new(),
+        ));
+        let query = request.uri().query().unwrap_or_default();
+        let names = query.split('&').filter_map(|pair| pair.split_once('='));
+        parameters.extend(names.map(|(name, _)| name.to_owned()));
+    }
+    let expected = documented.iter().map(|(id, method)| {
+        let text = |member: &str| method[member].as_str().unwrap().to_owned();
+        let query = method["query"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        let call = (text("httpMethod"), without_names(&text("path")), query);
+        (id.clone(), call)
+    });
+    assert_eq!(called, expected.collect());
+
+    // The request, the answer and the query parameters the crate has for each.
+    let known = json!({
+        "externaltransactions.createexternaltransaction":
+            ["ExternalTransaction", "ExternalTransaction", {
+                "externalTransactionId": {"type": "string"},
+            }],
+        "externaltransactions.getexternaltransaction": [null, "ExternalTransaction", {}],
+        "externaltransactions.refundexternaltransaction":
+            ["RefundExternalTransactionRequest", "ExternalTransaction", {}],
+        "orders.batchget":
+            [null, "BatchGetOrdersResponse", {"orderIds": {"type": "string", "repeated": true}}],
+        "orders.get": [null, "Order", {}],
+        "orders.refund": [null, null, {"revoke": {"type": "boolean"}}],
+        "orders.reviewrefund": ["OrdersReviewRefundRequest", null, {}],
+        "purchases.products.acknowledge": ["ProductPurchasesAcknowledgeRequest", null, {}],
+        "purchases.products.consume": [null, null, {}],
+        "purchases.productsv2.getproductpurchasev2": [null, "ProductPurchaseV2", {}],
+        "purchases.subscriptions.acknowledge":
+            ["SubscriptionPurchasesAcknowledgeRequest", null, {}],
+        "purchases.subscriptionsv2.activateoffertargeting":
+            ["ActivateOfferTargetingRequest", null, {}],
+        "purchases.subscriptionsv2.cancel": ["CancelSubscriptionPurchaseRequest", null, {}],
+        "purchases.subscriptionsv2.cancelplantransition": ["CancelPlanTransitionRequest", null, {}],
+        "purchases.subscriptionsv2.deactivateoffertargeting":
+            ["DeactivateOfferTargetingRequest", null, {}],
+        "purchases.subscriptionsv2.defer":
+            ["DeferSubscriptionPurchaseRequest", "DeferSubscriptionPurchaseResponse", {}],
+        "purchases.subscriptionsv2.get": [null, "SubscriptionPurchaseV2", {}],
+        "purchases.subscriptionsv2.revoke": ["RevokeSubscriptionPurchaseRequest", null, {}],
+        "purchases.subscriptionsv2.scheduleplantransition":
+            ["SchedulePlanTransitionRequest", "SchedulePlanTransitionResponse", {}],
+        "purchases.voidedpurchases.list": [null, "VoidedPurchasesListResponse", {
+            "endTime": {"type": "string", "format": "int64"},
+            "includeQuantityBasedPartialRefund": {"type": "boolean"},
+            "maxResults": {"type": "integer", "format": "uint32"},
+            "startIndex": {"type": "integer", "format": "uint32"},
+            "startTime": {"type": "string", "format": "int64"},
+            "token": {"type": "string"},
+            "type": {"type": "integer", "format": "int32"},
+        }],
+    });
+    for (id, method) in &documented {
+        let types = json!([method["request"], method["response"], method["query"]]);
+        assert_eq!(types, known[&id["androidpublisher.".len()..]], "{id}");
+    }
 }
 
 /// The report of a one-time transaction made with the token `EXT_TOKEN`.

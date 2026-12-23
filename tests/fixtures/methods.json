@@ -1,0 +1,203 @@
+{
+  "androidpublisher.externaltransactions.createexternaltransaction": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{applicationsId}/externalTransactions",
+    "query": {
+      "externalTransactionId": {
+        "type": "string"
+      }
+    },
+    "request": "ExternalTransaction",
+    "response": "ExternalTransaction"
+  },
+  "androidpublisher.externaltransactions.getexternaltransaction": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{applicationsId}/externalTransactions/{externalTransactionsId}",
+    "query": {},
+    "request": null,
+    "response": "ExternalTransaction"
+  },
+  "androidpublisher.externaltransactions.refundexternaltransaction": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{applicationsId}/externalTransactions/{externalTransactionsId}:refund",
+    "query": {},
+    "request": "RefundExternalTransactionRequest",
+    "response": "ExternalTransaction"
+  },
+  "androidpublisher.orders.batchget": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{packageName}/orders:batchGet",
+    "query": {
+      "orderIds": {
+        "repeated": true,
+        "type": "string"
+      }
+    },
+    "request": null,
+    "response": "BatchGetOrdersResponse"
+  },
+  "androidpublisher.orders.get": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{packageName}/orders/{orderId}",
+    "query": {},
+    "request": null,
+    "response": "Order"
+  },
+  "androidpublisher.orders.refund": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/orders/{orderId}:refund",
+    "query": {
+      "revoke": {
+        "type": "boolean"
+      }
+    },
+    "request": null,
+    "response": null
+  },
+  "androidpublisher.orders.reviewrefund": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/orders/{orderId}:reviewrefund",
+    "query": {},
+    "request": "OrdersReviewRefundRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.products.acknowledge": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/products/{productId}/tokens/{token}:acknowledge",
+    "query": {},
+    "request": "ProductPurchasesAcknowledgeRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.products.consume": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/products/{productId}/tokens/{token}:consume",
+    "query": {},
+    "request": null,
+    "response": null
+  },
+  "androidpublisher.purchases.products.get": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/products/{productId}/tokens/{token}",
+    "query": {},
+    "request": null,
+    "response": "ProductPurchase"
+  },
+  "androidpublisher.purchases.productsv2.getproductpurchasev2": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/productsv2/tokens/{token}",
+    "query": {},
+    "request": null,
+    "response": "ProductPurchaseV2"
+  },
+  "androidpublisher.purchases.subscriptions.acknowledge": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptions/{subscriptionId}/tokens/{token}:acknowledge",
+    "query": {},
+    "request": "SubscriptionPurchasesAcknowledgeRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptions.cancel": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptions/{subscriptionId}/tokens/{token}:cancel",
+    "query": {},
+    "request": null,
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptions.defer": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptions/{subscriptionId}/tokens/{token}:defer",
+    "query": {},
+    "request": "SubscriptionPurchasesDeferRequest",
+    "response": "SubscriptionPurchasesDeferResponse"
+  },
+  "androidpublisher.purchases.subscriptionsv2.activateoffertargeting": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{purchaseToken}:activateOfferTargeting",
+    "query": {},
+    "request": "ActivateOfferTargetingRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptionsv2.cancel": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}:cancel",
+    "query": {},
+    "request": "CancelSubscriptionPurchaseRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptionsv2.cancelplantransition": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}:cancelPlanTransition",
+    "query": {},
+    "request": "CancelPlanTransitionRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptionsv2.deactivateoffertargeting": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{purchaseToken}:deactivateOfferTargeting",
+    "query": {},
+    "request": "DeactivateOfferTargetingRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptionsv2.defer": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}:defer",
+    "query": {},
+    "request": "DeferSubscriptionPurchaseRequest",
+    "response": "DeferSubscriptionPurchaseResponse"
+  },
+  "androidpublisher.purchases.subscriptionsv2.get": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}",
+    "query": {},
+    "request": null,
+    "response": "SubscriptionPurchaseV2"
+  },
+  "androidpublisher.purchases.subscriptionsv2.revoke": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}:revoke",
+    "query": {},
+    "request": "RevokeSubscriptionPurchaseRequest",
+    "response": null
+  },
+  "androidpublisher.purchases.subscriptionsv2.scheduleplantransition": {
+    "httpMethod": "POST",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/subscriptionsv2/tokens/{token}:schedulePlanTransition",
+    "query": {},
+    "request": "SchedulePlanTransitionRequest",
+    "response": "SchedulePlanTransitionResponse"
+  },
+  "androidpublisher.purchases.voidedpurchases.list": {
+    "httpMethod": "GET",
+    "path": "androidpublisher/v3/applications/{packageName}/purchases/voidedpurchases",
+    "query": {
+      "endTime": {
+        "format": "int64",
+        "type": "string"
+      },
+      "includeQuantityBasedPartialRefund": {
+        "type": "boolean"
+      },
+      "maxResults": {
+        "format": "uint32",
+        "type": "integer"
+      },
+      "startIndex": {
+        "format": "uint32",
+        "type": "integer"
+      },
+      "startTime": {
+        "format": "int64",
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "type": {
+        "format": "int32",
+        "type": "integer"
+      }
+    },
+    "request": null,
+    "response": "VoidedPurchasesListResponse"
+  }
+}
