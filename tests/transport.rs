@@ -2,14 +2,16 @@
 
 #![cfg(feature = "client")]
 
+use std::collections::HashMap;
 use std::error::Error as _;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use google_play_billing::client::http::{self, Request, Response, StatusCode};
 use google_play_billing::client::{
-    Client, Error, Operation, ResponseBody, StaticToken, TokenFuture, TokenSource, Transport,
-    TransportError, TransportFuture, VoidedPurchasesQuery,
+    App, Call, Client, Error, Operation, ResponseBody, StaticToken, TokenFuture, TokenSource,
+    Transport, TransportError, TransportFuture, VoidedPurchasesQuery,
 };
 use google_play_billing::external_transactions::{
     ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress,
@@ -21,13 +23,17 @@ use google_play_billing::purchases::{
     CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
     RevocationContext, SchedulePlanTransitionRequest, SubscriptionState,
 };
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 const PACKAGE: &str = "com.some.thing";
 const BASE_URL: &str = "https://play.test/";
 
 /// What a [`Fake`] answers each request with.
 type Answer = dyn Fn() -> Result<Response<ResponseBody<'static>>, TransportError> + Send + Sync;
+
+/// Makes an answer that is a failure.
+type Failure = fn() -> Result<Response<ResponseBody<'static>>, TransportError>;
 
 /// A transport that keeps the requests it is given and answers each the same
 /// way.
@@ -1094,6 +1100,649 @@ async fn refuses_an_access_token_a_header_cannot_hold() {
     assert!(matches!(error, Error::Auth(_)), "{error:?}");
     assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
     assert!(fake.requests().is_empty());
+}
+
+/// The members a client that skips unreadable details can read a purchase
+/// without.
+const DETAILS: [&str; 26] = [
+    "allowExtendAfterTime",
+    "autoResumeTime",
+    "cancelSurveyResult",
+    "cancelTime",
+    "canceledStateContext",
+    "deferredItemRemoval",
+    "deferredItemReplacement",
+    "developerTargetedOffers",
+    "inGracePeriodStateContext",
+    "installmentDetails",
+    "itemReplacement",
+    "kind",
+    "offerPhase",
+    "offerToken",
+    "onHoldStateContext",
+    "pausedStateContext",
+    "planTransitionDetails",
+    "preorderReleaseTime",
+    "priceChangeDetails",
+    "priceStepUpConsentDetails",
+    "purchaseCompletionTime",
+    "recurringPrice",
+    "regionCode",
+    "signupPromotion",
+    "startTime",
+    "subscribeWithGoogleInfo",
+];
+
+fn client_skipping_details(body: &str) -> Client {
+    client_with_token_skipping_details("test-token", body)
+}
+
+fn client_with_token_skipping_details(access_token: &str, body: &str) -> Client {
+    let body = body.to_owned();
+    let fake = Fake::answering(move || Ok(response(200, &body)));
+    Client::with_transport(Shared(fake))
+        .token_source(StaticToken::new(access_token))
+        .skip_unreadable_details()
+        .build()
+        .unwrap()
+}
+
+/// The JSON pointers to everything inside `value`.
+fn pointers(value: &Value) -> Vec<String> {
+    let inside: Vec<(String, &Value)> = match value {
+        Value::Object(members) => members
+            .iter()
+            .map(|(name, value)| (name.clone(), value))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (index.to_string(), value))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut all = Vec::new();
+    for (name, value) in inside {
+        all.push(format!("/{name}"));
+        all.extend(pointers(value).iter().map(|rest| format!("/{name}{rest}")));
+    }
+    all
+}
+
+/// `/lineItems/0/offerPhase` the way the crate writes it.
+fn way(pointer: &str) -> String {
+    let mut way = String::new();
+    for name in pointer.split('/').skip(1) {
+        if name.parse::<usize>().is_ok() {
+            way.push_str(&format!("[{name}]"));
+        } else if way.is_empty() {
+            way.push_str(name);
+        } else {
+            way.push_str(&format!(".{name}"));
+        }
+    }
+    way
+}
+
+/// Makes each part of `fixture` unreadable in turn, and checks what a client
+/// that skips unreadable details makes of it.
+async fn check_each_part<T>(fixture: &str, fetch: fn(App<'_>) -> Call<'_, T>)
+where
+    T: DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let whole: Value = serde_json::from_str(fixture).unwrap();
+    for part in pointers(&whole) {
+        let mut broken = whole.clone();
+        let value = broken.pointer_mut(&part).unwrap();
+        // Nothing but a boolean can be read from one.
+        *value = if value.is_boolean() {
+            json!("no boolean")
+        } else {
+            json!(true)
+        };
+
+        let body = serde_json::to_string_pretty(&broken).unwrap();
+        let client = client_skipping_details(&body);
+        let answer = fetch(client.app(PACKAGE)).raw().await.unwrap();
+
+        assert_eq!(answer.body(), body.as_bytes());
+        let detail =
+            std::iter::successors(Some(part.as_str()), |inner| Some(inner.rsplit_once('/')?.0))
+                .find(|outer| DETAILS.contains(&outer.rsplit('/').next().unwrap()));
+        let Some(detail) = detail else {
+            let error = answer.decoded().unwrap_err();
+            let reason = error.source().unwrap().to_string();
+            assert!(reason.contains(&format!("`{}`", way(&part))), "{reason}");
+            assert!(answer.skipped_details().is_empty(), "{part}");
+            continue;
+        };
+        assert_eq!(answer.skipped_details(), [way(detail)], "{part}");
+        let (holder, name) = detail.rsplit_once('/').unwrap();
+        let mut rest = whole.clone();
+        let holder = rest.pointer_mut(holder).unwrap();
+        holder.as_object_mut().unwrap().remove(name);
+        let expected: T = serde_json::from_value(rest).unwrap();
+        assert_eq!(answer.decoded().unwrap(), &expected, "{part}");
+    }
+}
+
+#[tokio::test]
+async fn skips_a_detail_it_cannot_read_and_nothing_else() {
+    // The fixtures hold every member of the two answers.
+    check_each_part(
+        include_str!("fixtures/subscription_purchase_v2.full.json"),
+        |app| app.subscriptions().get("TOKEN"),
+    )
+    .await;
+    check_each_part(
+        include_str!("fixtures/product_purchase_v2.full.json"),
+        |app| app.products().get("TOKEN"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn skips_every_detail_it_cannot_read() {
+    let body = json!({
+        "startTime": "yesterday",
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "lineItems": [
+            { "productId": "basic", "expiryTime": "2027-03-01T00:00:00Z" },
+            {
+                "productId": "extra",
+                "offerPhase": 7,
+                "autoRenewingPlan": {
+                    "autoRenewEnabled": true,
+                    "recurringPrice": { "units": "a lot" },
+                },
+            },
+        ],
+    })
+    .to_string();
+    let client = client_skipping_details(&body);
+    let subscriptions = client.app(PACKAGE).subscriptions();
+
+    let purchase = subscriptions.get("TOKEN").await.unwrap();
+    let answer = subscriptions.get("TOKEN").raw().await.unwrap();
+
+    assert_eq!(answer.decoded().unwrap(), &purchase);
+    assert_eq!(purchase.start_time, None);
+    let [_, extra] = purchase.line_items.as_slice() else {
+        panic!("two items were expected: {purchase:?}");
+    };
+    assert_eq!(extra.product_id.as_deref(), Some("extra"));
+    assert!(
+        extra
+            .auto_renewing_plan
+            .as_ref()
+            .unwrap()
+            .auto_renew_enabled
+    );
+    let mut skipped = answer.skipped_details().to_vec();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            "lineItems[1].autoRenewingPlan.recurringPrice",
+            "lineItems[1].offerPhase",
+            "startTime",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_detail_does_not_hide_what_has_to_be_readable() {
+    for (body, expected) in [
+        (
+            r#"{ "startTime": 7, "lineItems": [{ "expiryTime": "soon" }] }"#,
+            "the response is not what this crate expects at `lineItems[0].expiryTime` \
+             (line 1, column 54)",
+        ),
+        (
+            r#"{ "startTime": 7, "lineItems": [{ "expir"#,
+            "the response is cut short at `lineItems[0].?` (line 1, column 40)",
+        ),
+        // One of the two says something else than the other.
+        (
+            r#"{ "startTime": 7, "acknowledgementState": "A", "acknowledgementState": "B" }"#,
+            "the response is not what this crate expects (line 1, column 69)",
+        ),
+        (
+            r#"{ "pausedStateContext": { "autoResumeTime": "2027-"#,
+            "the response is cut short at `pausedStateContext.autoResumeTime` (line 1, column 50)",
+        ),
+    ] {
+        let client = client_skipping_details(body);
+
+        let answer = client.app(PACKAGE).subscriptions().get("TOKEN").raw();
+        let answer = answer.await.unwrap();
+
+        let error = answer.decoded().unwrap_err();
+        assert_eq!(error.source().unwrap().to_string(), expected);
+        assert!(answer.skipped_details().is_empty(), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn finds_a_detail_however_the_answer_is_written() {
+    for body in [
+        // An escape in its name.
+        r#"{ "start\u0054ime": 7, "regionCode": "KR" }"#,
+        // Its name in a member this crate does not know, and brackets and a
+        // quote in a text.
+        r#"{"new":{"startTime":[1,{"a":"]}\""}]},"startTime":7,"regionCode":"KR"}"#,
+        "\n{\n\t\"startTime\"\r\n:\t7\n,\n\"regionCode\" : \"KR\"\n}\n",
+    ] {
+        let client = client_skipping_details(body);
+
+        let answer = client.app(PACKAGE).subscriptions().get("TOKEN").raw();
+        let answer = answer.await.unwrap();
+
+        assert_eq!(answer.skipped_details(), ["startTime"], "{body}");
+        let purchase = answer.decoded().unwrap();
+        assert_eq!(purchase.region_code.as_deref(), Some("KR"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn skips_a_hundred_details_and_no_more() {
+    for (items, expected) in [(100, Ok(100)), (101, Err("`lineItems[100].offerPhase`"))] {
+        let body = json!({ "lineItems": vec![json!({ "offerPhase": 7 }); items] });
+        let client = client_skipping_details(&body.to_string());
+
+        let answer = client.app(PACKAGE).subscriptions().get("TOKEN").raw();
+        let answer = answer.await.unwrap();
+
+        match (answer.decoded(), expected) {
+            (Ok(purchase), Ok(skipped)) => {
+                assert_eq!(purchase.line_items.len(), items);
+                assert_eq!(answer.skipped_details().len(), skipped);
+            }
+            (Err(error), Err(member)) => {
+                let reason = error.source().unwrap().to_string();
+                assert!(reason.contains(member), "{reason}");
+            }
+            (decoded, _) => panic!("{items}: {decoded:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn does_not_name_a_skipped_detail_that_reads_like_a_token() {
+    for (purchase_token, access_token, stand_in) in [
+        ("startTime", "test-token", "[purchase token]"),
+        ("TOKEN", "startTime", "[access token]"),
+    ] {
+        let client = client_with_token_skipping_details(access_token, r#"{ "startTime": 7 }"#);
+        let subscriptions = client.app(PACKAGE).subscriptions();
+
+        let answer = subscriptions.get(purchase_token).raw().await.unwrap();
+
+        assert_eq!(answer.skipped_details(), [stand_in]);
+        assert!(!format!("{answer:?}").contains("startTime"), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn skips_details_only_of_a_purchase_and_only_if_told_to() {
+    let fake = Fake::with_status(200, r#"{ "startTime": "yesterday" }"#);
+    let error = client_with(&fake)
+        .app(PACKAGE)
+        .subscriptions()
+        .get("TOKEN")
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+
+    // A voided purchase has a `kind` too.
+    let error = client_skipping_details(r#"{ "voidedPurchases": [{ "kind": 7 }] }"#)
+        .app(PACKAGE)
+        .voided_purchases()
+        .list(&VoidedPurchasesQuery::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn goes_through_the_pages_of_the_voided_purchases() {
+    /// What each request is answered with: the second fails at first.
+    const ANSWERS: [(u16, &str); 4] = [
+        (
+            200,
+            r#"{ "voidedPurchases": [{ "orderId": "GPA.1" }, { "orderId": "GPA.2" }],
+                 "tokenPagination": { "nextPageToken": "page/2" } }"#,
+        ),
+        (503, ""),
+        (
+            200,
+            r#"{ "tokenPagination": { "nextPageToken": "page/3" } }"#,
+        ),
+        (200, r#"{ "voidedPurchases": [{ "orderId": "GPA.3" }] }"#),
+    ];
+    let answered = AtomicUsize::new(0);
+    let fake = Fake::answering(move || {
+        let (status, body) = ANSWERS[answered.fetch_add(1, Ordering::SeqCst)];
+        Ok(response(status, body))
+    });
+    let client = client_with(&fake);
+    let query = VoidedPurchasesQuery::new().with_subscriptions();
+    let mut pages = client.app(PACKAGE).voided_purchases().pages(&query);
+
+    let mut orders = Vec::new();
+    let mut failures = 0;
+    loop {
+        match pages.next_page().await {
+            Ok(Some(page)) => orders.extend(
+                page.voided_purchases
+                    .into_iter()
+                    .filter_map(|voided| voided.order_id),
+            ),
+            Ok(None) => break,
+            Err(_) => failures += 1,
+        }
+    }
+
+    assert!(pages.next_page().await.unwrap().is_none());
+    assert_eq!(orders, ["GPA.1", "GPA.2", "GPA.3"]);
+    assert_eq!(failures, 1);
+    let requests = fake.requests();
+    let queries: Vec<_> = requests
+        .iter()
+        .map(|request| request.uri().query().unwrap())
+        .collect();
+    assert_eq!(
+        queries,
+        [
+            "type=1",
+            "token=page%2F2&type=1",
+            "token=page%2F2&type=1",
+            "token=page%2F3&type=1",
+        ]
+    );
+}
+
+/// A client that may send a fetch again up to `times` times.
+fn client_retrying(fake: &Arc<Fake>, times: u32) -> Client {
+    Client::with_transport(Shared(Arc::clone(fake)))
+        .token_source(StaticToken::new("test-token"))
+        .fetch_retries(times)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_fetch_again_as_often_as_it_was_told() {
+    for (times, expected) in [(0, 1), (1, 2), (3, 4)] {
+        let fake = Fake::with_status(503, "");
+
+        let error = client_retrying(&fake, times)
+            .app(PACKAGE)
+            .subscriptions()
+            .get("TOKEN")
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.as_api_error().unwrap().status, 503);
+        assert_eq!(fake.requests().len(), expected);
+    }
+
+    // Without being told.
+    let fake = Fake::with_status(503, "");
+    let _ = client_with(&fake).app(PACKAGE).orders().get("GPA.1").await;
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_fetch_again_after_a_failure_that_may_pass() {
+    let failures: [Failure; 10] = [
+        || Err(TransportError::new("connection reset")),
+        || Err(TransportError::connect("connection refused")),
+        || Err(TransportError::timeout("too slow")),
+        || Ok(head(200, broken_off())),
+        || Ok(response(429, "")),
+        || Ok(response(500, "")),
+        || Ok(response(502, "")),
+        || Ok(response(503, "")),
+        || Ok(response(504, "")),
+        || {
+            let error = r#"{ "error": { "errors": [{ "reason": "concurrentUpdate" }] } }"#;
+            Ok(response(409, error))
+        },
+    ];
+    for (index, failure) in failures.into_iter().enumerate() {
+        let has_failed = AtomicBool::new(false);
+        let fake = Fake::answering(move || {
+            if has_failed.swap(true, Ordering::SeqCst) {
+                Ok(response(200, "{}"))
+            } else {
+                failure()
+            }
+        });
+
+        // The IDs make the query too long for the URL, so the fetch is a POST.
+        let ids: Vec<String> = (0..500).map(|number| format!("GPA.{number:020}")).collect();
+        let client = client_retrying(&fake, 1);
+        let answer = client.app(PACKAGE).orders().batch_get(&ids).raw().await;
+
+        assert!(answer.is_ok(), "{index}: {answer:?}");
+        let requests = fake.requests();
+        let [first, second] = requests.as_slice() else {
+            panic!("{index}: two requests were expected: {requests:?}");
+        };
+        assert_eq!(first.method(), http::Method::POST);
+        assert_eq!(first.method(), second.method());
+        assert_eq!(first.uri(), second.uri());
+        assert_eq!(first.headers(), second.headers());
+        assert_eq!(first.body(), second.body());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_fetch_once_that_would_fail_again() {
+    for (status, body) in [
+        (302, ""),
+        (400, ""),
+        (401, ""),
+        (403, ""),
+        (404, ""),
+        (200, r#"{ "lineItems": 7 }"#),
+    ] {
+        let fake = Fake::with_status(status, body);
+
+        let fetched = client_retrying(&fake, 3)
+            .app(PACKAGE)
+            .subscriptions()
+            .get("TOKEN")
+            .await;
+
+        assert!(fetched.is_err(), "{status}");
+        assert_eq!(fake.requests().len(), 1, "{status}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn never_sends_a_change_again() {
+    let failures: [Failure; 3] = [
+        || Ok(response(503, "")),
+        || Err(TransportError::connect("connection refused")),
+        || Err(TransportError::timeout("too slow")),
+    ];
+    for failure in failures {
+        let fake = Fake::answering(failure);
+
+        call_each_method(&client_retrying(&fake, 2)).await;
+
+        let mut sent = HashMap::new();
+        for request in fake.requests().iter() {
+            let operation = *request.extensions().get::<Operation>().unwrap();
+            *sent.entry(operation).or_insert(0) += 1;
+        }
+        assert_eq!(sent.len(), 20);
+        for (operation, times) in sent {
+            let expected = if operation.changes_state() { 1 } else { 3 };
+            assert_eq!(times, expected, "{}", operation.id());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn waits_as_long_as_google_asks_before_it_sends_a_fetch_again() {
+    for (asked_for, sent, least, most) in [
+        ("0", 2, 100, 201),
+        ("7", 2, 7_000, 7_001),
+        ("30", 2, 30_000, 30_001),
+        // Left to whoever made the call.
+        ("31", 1, 0, 0),
+    ] {
+        let fake = Fake::answering(move || {
+            let mut answer = response(503, "");
+            let wait = http::HeaderValue::from_static(asked_for);
+            answer.headers_mut().insert("retry-after", wait);
+            Ok(answer)
+        });
+        let started = tokio::time::Instant::now();
+
+        let error = client_retrying(&fake, 1)
+            .app(PACKAGE)
+            .subscriptions()
+            .get("TOKEN")
+            .await
+            .unwrap_err();
+
+        let took = started.elapsed().as_millis();
+        assert_eq!(fake.requests().len(), sent, "{asked_for}");
+        assert!((least..=most).contains(&took), "{asked_for}: {took}");
+        let wait = error.as_api_error().unwrap().retry_after;
+        assert_eq!(wait, Some(Duration::from_secs(asked_for.parse().unwrap())));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gives_each_request_the_whole_time_limit() {
+    let client = Client::with_transport(Silent)
+        .token_source(StaticToken::new("test-token"))
+        .timeout(Duration::from_secs(10))
+        .fetch_retries(2)
+        .build()
+        .unwrap();
+    let started = tokio::time::Instant::now();
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(error.is_timeout(), "{error:?}");
+    // Three times ten seconds, and the waits between them.
+    let took = started.elapsed().as_millis();
+    assert!((30_300..=30_610).contains(&took), "{took}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn does_not_try_again_to_get_an_access_token() {
+    /// Counts how often it was asked. Its answer never comes, or is an error.
+    struct Useless {
+        is_silent: bool,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl TokenSource for Useless {
+        fn access_token(&self) -> TokenFuture<'_> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.is_silent {
+                Box::pin(std::future::pending())
+            } else {
+                Box::pin(std::future::ready(Err("no token".into())))
+            }
+        }
+    }
+
+    for is_silent in [false, true] {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let source = Useless {
+            is_silent,
+            asked: Arc::clone(&asked),
+        };
+        let fake = Fake::with_status(200, "{}");
+        let client = Client::with_transport(Shared(Arc::clone(&fake)))
+            .token_source(source)
+            .fetch_retries(3)
+            .build()
+            .unwrap();
+
+        let error = client.app(PACKAGE).orders().get("GPA.1").await.unwrap_err();
+
+        assert!(matches!(error, Error::Auth(_)), "{error:?}");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(fake.requests().is_empty());
+    }
+}
+
+/// A token source that hands out `token-1` until it is told to drop it, then
+/// `token-2`, and so on. It keeps what it was told to drop.
+#[derive(Clone, Default)]
+struct Renewable {
+    dropped: Arc<Mutex<Vec<String>>>,
+}
+
+impl TokenSource for Renewable {
+    fn access_token(&self) -> TokenFuture<'_> {
+        let number = self.dropped.lock().unwrap().len() + 1;
+        Box::pin(std::future::ready(Ok(format!("token-{number}"))))
+    }
+
+    fn discard_access_token(&self, refused: &str) {
+        self.dropped.lock().unwrap().push(refused.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn tells_the_token_source_which_token_google_refused() {
+    let named = |status: u16, name: &str| {
+        json!({ "error": { "code": status, "message": "No.", "status": name } }).to_string()
+    };
+    let reasoned = |status: u16, reason: &str| {
+        json!({ "error": { "code": status, "errors": [{ "reason": reason }] } }).to_string()
+    };
+    for (status, body, is_refused) in [
+        (401, named(401, "UNAUTHENTICATED"), true),
+        // From a proxy, for one.
+        (401, String::new(), true),
+        // The account is known and may not do what it asked.
+        (401, reasoned(401, "permissionDenied"), false),
+        (403, named(403, "PERMISSION_DENIED"), false),
+        (400, reasoned(400, "invalid"), false),
+        (503, String::new(), false),
+        (200, "{}".to_owned(), false),
+    ] {
+        let sent = body.clone();
+        let fake = Fake::answering(move || Ok(response(status, &body)));
+        let tokens = Renewable::default();
+        let client = Client::with_transport(Shared(Arc::clone(&fake)))
+            .token_source(tokens.clone())
+            .build()
+            .unwrap();
+
+        let _ = client.app(PACKAGE).subscriptions().get("TOKEN").await;
+        let _ = client.app(PACKAGE).orders().refund("GPA.1111").await;
+
+        let requests = fake.requests();
+        let carried: Vec<_> = requests
+            .iter()
+            .map(|request| request.headers()["authorization"].to_str().unwrap())
+            .collect();
+        let dropped = tokens.dropped.lock().unwrap();
+        if is_refused {
+            assert_eq!(carried, ["Bearer token-1", "Bearer token-2"], "{sent}");
+            assert_eq!(*dropped, ["token-1", "token-2"], "{sent}");
+        } else {
+            assert_eq!(carried, ["Bearer token-1", "Bearer token-1"], "{sent}");
+            assert!(dropped.is_empty(), "{status} {sent}");
+        }
+    }
 }
 
 #[test]

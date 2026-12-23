@@ -90,9 +90,13 @@
 //! assert!(!purchase.grants_access());
 //! ```
 //!
-//! A notification comes from its JSON, as from Google Play. The client takes
-//! its answers from a mock server or from a transport of your own: see
-//! `ClientBuilder::base_url` and `Transport`.
+//! For code that calls the client, the `test-util` feature has a stand-in for
+//! Google Play, `test_util::FakeGooglePlay`. A test sets its answers, errors
+//! included, and sees what was called. The module also makes purchases, and
+//! the pushes that bring a notification.
+//!
+//! The client takes its answers from a mock server or from a transport of your
+//! own as well: see `ClientBuilder::base_url` and `Transport`.
 //!
 //! # Features
 //!
@@ -109,7 +113,10 @@
 //! - `tracing`: a span at the level `DEBUG` for each request of the client
 //!   and of `rtdn::PushVerifier`, with the operation and the status of the
 //!   answer, and an event when it ends. Neither holds the URL, a body or a
-//!   token. Turns `client` on.
+//!   token. Also an event at the level `WARN` for each detail that
+//!   `ClientBuilder::skip_unreadable_details` left out. Turns `client` on.
+//! - `test-util`: the `test_util` module, for the tests of code that uses this
+//!   crate. Turns `client` on.
 //!
 //! Without them the crate only parses, and pulls in no HTTP or TLS stack.
 //! That half also builds for `wasm32-unknown-unknown`. The standard library has
@@ -137,6 +144,8 @@ pub mod orders;
 pub mod purchases;
 pub mod rtdn;
 mod serde_util;
+#[cfg(feature = "test-util")]
+pub mod test_util;
 mod unknown;
 
 pub use jiff::Timestamp;

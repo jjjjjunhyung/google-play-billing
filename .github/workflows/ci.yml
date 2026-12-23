@@ -32,6 +32,8 @@ jobs:
       # has the push verifier without it.
       - run: cargo clippy --all-targets --no-default-features --features client -- -D warnings
       - run: cargo clippy --all-targets --no-default-features --features push-auth -- -D warnings
+      # The stand-in for Google Play needs no more than the client.
+      - run: cargo clippy --all-targets --no-default-features --features test-util -- -D warnings
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
@@ -54,6 +56,8 @@ jobs:
       - run: cargo test --no-default-features --features reqwest
       # The push verifier with a transport of the caller's own.
       - run: cargo test --no-default-features --features push-auth
+      # The stand-in for Google Play, which needs no more than the client.
+      - run: cargo test --no-default-features --features test-util
 
   wasm:
     name: parsing half on wasm32-unknown-unknown

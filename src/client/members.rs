@@ -1,5 +1,39 @@
 //! The member names of the responses the client reads.
 
+/// The members a purchase can be read without. None of them says whether,
+/// until when or for whom the purchase gives access to a product, whether it
+/// is acknowledged, or whether it is a test purchase.
+///
+/// `ClientBuilder::skip_unreadable_details` lists them for its users.
+pub(crate) const DETAILS: &[&str] = &[
+    "allowExtendAfterTime",
+    "autoResumeTime",
+    "cancelSurveyResult",
+    "cancelTime",
+    "canceledStateContext",
+    "deferredItemRemoval",
+    "deferredItemReplacement",
+    "developerTargetedOffers",
+    "inGracePeriodStateContext",
+    "installmentDetails",
+    "itemReplacement",
+    "kind",
+    "offerPhase",
+    "offerToken",
+    "onHoldStateContext",
+    "pausedStateContext",
+    "planTransitionDetails",
+    "preorderReleaseTime",
+    "priceChangeDetails",
+    "priceStepUpConsentDetails",
+    "purchaseCompletionTime",
+    "recurringPrice",
+    "regionCode",
+    "signupPromotion",
+    "startTime",
+    "subscribeWithGoogleInfo",
+];
+
 /// Every member name of the responses the client reads, in sorted order.
 ///
 /// When the client cannot read a response it names the member it stopped at.
