@@ -17,44 +17,37 @@
 //!
 //! use google_play_billing::Timestamp;
 //! use google_play_billing::client::{Client, Error};
+//! use google_play_billing::purchases::SubscriptionState;
 //! use google_play_billing::test_util::{self, Answer, FakeGooglePlay};
 //!
-//! /// The code under test. It gives the products a subscription is good for.
+//! /// The code under test: the products a subscription gives its user now.
 //! async fn products(client: &Client, purchase_token: &str) -> Result<Vec<String>, Error> {
 //!     let subscriptions = client.app("com.example.app").subscriptions();
 //!     let purchase = subscriptions.get(purchase_token).await?;
-//!     let products: Vec<String> = purchase
-//!         .items_granting_access()
-//!         .filter_map(|item| item.product_id.clone())
-//!         .collect();
-//!     if let (true, Some(product_id)) = (purchase.needs_acknowledgement(), products.first()) {
-//!         subscriptions.acknowledge(product_id, purchase_token).await?;
-//!     }
-//!     Ok(products)
+//!     let items = purchase.items_granting_access();
+//!     Ok(items.filter_map(|item| item.product_id.clone()).collect())
 //! }
 //!
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() {
 //! let play = FakeGooglePlay::new();
+//! let client = play.client();
 //! let next_month = Timestamp::now() + Duration::from_secs(30 * 86_400);
-//! play.will_answer(Answer::json(&test_util::active_subscription("premium", next_month)));
-//! play.will_answer(Answer::empty());
+//! let mut purchase = test_util::active_subscription("premium", next_month);
+//! play.will_answer(Answer::json(&purchase));
+//! purchase.subscription_state = SubscriptionState::Paused;
+//! play.will_answer(Answer::json(&purchase));
 //!
-//! let products = products(&play.client(), "token").await.unwrap();
+//! assert_eq!(products(&client, "token").await.unwrap(), ["premium"]);
+//! assert!(products(&client, "token").await.unwrap().is_empty());
 //!
-//! assert_eq!(products, ["premium"]);
-//! assert_eq!(
-//!     play.called(),
-//!     [
-//!         "androidpublisher.purchases.subscriptionsv2.get",
-//!         "androidpublisher.purchases.subscriptions.acknowledge",
-//!     ]
-//! );
+//! assert_eq!(play.called(), ["androidpublisher.purchases.subscriptionsv2.get"; 2]);
 //! # }
 //! ```
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -130,7 +123,7 @@ pub struct FakeGooglePlay {
 #[derive(Default)]
 struct State {
     answers: VecDeque<Answer>,
-    requests: Vec<Request<Vec<u8>>>,
+    requests: Vec<SentRequest>,
 }
 
 impl FakeGooglePlay {
@@ -155,11 +148,12 @@ impl FakeGooglePlay {
     /// The methods of the API that were called, in order, each by its
     /// [`Operation::id`].
     pub fn called(&self) -> Vec<&'static str> {
-        self.state().requests.iter().map(operation_id).collect()
+        let state = self.state();
+        state.requests.iter().map(SentRequest::called).collect()
     }
 
     /// The requests that were sent, in order.
-    pub fn requests(&self) -> Vec<Request<Vec<u8>>> {
+    pub fn requests(&self) -> Vec<SentRequest> {
         self.state().requests.clone()
     }
 
@@ -170,7 +164,8 @@ impl FakeGooglePlay {
 
 impl Transport for FakeGooglePlay {
     fn send(&self, request: Request<Vec<u8>>) -> TransportFuture<'_> {
-        let called = operation_id(&request);
+        let request = SentRequest(request);
+        let called = request.called();
         let mut state = self.state();
         state.requests.push(request);
         let answer = state.answers.pop_front();
@@ -194,11 +189,36 @@ impl fmt::Debug for FakeGooglePlay {
     }
 }
 
-fn operation_id(request: &Request<Vec<u8>>) -> &'static str {
-    request
-        .extensions()
-        .get::<Operation>()
-        .map_or("unknown", Operation::id)
+/// A request a [`FakeGooglePlay`] was sent.
+///
+/// It dereferences to the [`http::Request`], so a test can look at the path, the
+/// headers and the body. Its own `Debug` output tells only which method of the
+/// API was called: a request carries tokens.
+#[derive(Clone)]
+pub struct SentRequest(Request<Vec<u8>>);
+
+impl SentRequest {
+    fn called(&self) -> &'static str {
+        let operation = self.extensions().get::<Operation>();
+        operation.map_or("unknown", Operation::id)
+    }
+}
+
+impl Deref for SentRequest {
+    type Target = Request<Vec<u8>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SentRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SentRequest")
+            .field("called", &self.called())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a [`FakeGooglePlay`] answers a request with.

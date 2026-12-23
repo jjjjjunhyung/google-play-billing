@@ -1446,6 +1446,8 @@ async fn finds_a_detail_however_the_answer_is_written() {
         // quote in a text.
         r#"{"new":{"startTime":[1,{"a":"]}\""}]},"startTime":7,"regionCode":"KR"}"#,
         "\n{\n\t\"startTime\"\r\n:\t7\n,\n\"regionCode\" : \"KR\"\n}\n",
+        // A number no type can hold.
+        r#"{ "startTime": 1e400, "regionCode": "KR" }"#,
     ] {
         let client = client_skipping_details(body);
 
@@ -1730,6 +1732,24 @@ async fn waits_as_long_as_google_asks_before_it_sends_a_fetch_again() {
         let wait = error.as_api_error().unwrap().retry_after;
         assert_eq!(wait, Some(Duration::from_secs(asked_for.parse().unwrap())));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_fetch_once_if_the_wait_was_left_out() {
+    let fake = Fake::answering(|| {
+        let mut answer = response(503, "");
+        let wait = http::HeaderValue::from_static("120");
+        answer.headers_mut().insert("retry-after", wait);
+        Ok(answer)
+    });
+    let client = client_retrying(&fake, 1);
+
+    // The wait spells the purchase token.
+    let fetched = client.app(PACKAGE).subscriptions().get("2").await;
+
+    let error = fetched.unwrap_err();
+    assert_eq!(error.as_api_error().unwrap().retry_after, None);
+    assert_eq!(fake.requests().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
