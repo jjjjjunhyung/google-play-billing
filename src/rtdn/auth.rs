@@ -42,9 +42,25 @@ const LONGEST_TOKEN: usize = 16 * 1024;
 /// cost a request to Google.
 const REFETCH_AFTER: Duration = Duration::from_secs(60);
 
-/// How long pushes fail at once after a fetch of the keys ran into the time
-/// limit. Each would otherwise wait as long as that fetch did.
+/// How long before they go out of date the keys are renewed, if they are kept
+/// for more than twice as long.
+const RENEW_AHEAD: Duration = Duration::from_secs(60 * 60);
+
+/// How long a push waits for the keys it renews. Those it has are good for
+/// longer than that.
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How soon the keys are renewed after that failed.
+const RENEW_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+/// How long the pushes that need the keys fail at once, after a fetch ran into
+/// the time limit or [`FAILURES_IN_A_ROW`] failed. Each would otherwise wait as
+/// long as that fetch did, or send Google one more request.
 const HOLD_BACK: Duration = Duration::from_secs(10);
+
+/// How many fetches fail before the pushes after them are held back. One that
+/// failed at once may work the next moment.
+const FAILURES_IN_A_ROW: u32 = 3;
 
 /// How long the keys are kept: what is left of the `max-age` of Google's
 /// answer once its `Age` is taken off, within these bounds. An answer with
@@ -69,9 +85,18 @@ const KEEP_BY_DEFAULT: Duration = Duration::from_secs(60 * 60);
 /// `Age` is taken off, though for a minute at least and a day at most. An
 /// answer with `no-store` or `no-cache` counts as having no time left, and
 /// one without `max-age` is kept for an hour. A token that names a key it
-/// does not have makes it fetch the keys again, at most once a minute. When a
-/// fetch runs into the time limit, the pushes of the next ten seconds that
-/// need one fail at once.
+/// does not have makes it fetch the keys again, at most once a minute.
+///
+/// Keys that are good for more than two hours, as Google's are, the verifier
+/// renews in their last hour. When Google cannot be reached then, pushes still
+/// check out until those keys run out. One push at a time renews the keys and
+/// waits for three seconds at most, and after a failure another one tries a
+/// minute later.
+///
+/// Once a fetch that a push needs has run into the time limit, or three in a
+/// row have failed, the pushes of the next ten seconds that need one fail at
+/// once.
+///
 /// Cloning is cheap and the clones share the keys, so build one verifier and
 /// reuse it.
 ///
@@ -120,19 +145,32 @@ struct Inner {
     service_account: String,
     timeout: Duration,
     cache: Mutex<KeyCache>,
-    /// Lets one push at a time fetch the keys, while the others wait for
-    /// what it gets. Holds until when none is to fetch them, after a fetch
-    /// that ran into the time limit.
-    fetching: tokio::sync::Mutex<Option<Instant>>,
+    /// Lets one push at a time fetch the keys, while the others that need them
+    /// wait for what it gets.
+    fetching: tokio::sync::Mutex<HoldBack>,
 }
 
 #[derive(Default)]
 struct KeyCache {
     keys: Option<Arc<Keys>>,
-    /// How many fetches have ended, whether they worked or not.
+    /// From when on they are renewed. `None` for keys that are not kept for
+    /// long enough.
+    renew_from: Option<Instant>,
+    /// How many fetches have ended, whether they worked or not. A renewal
+    /// counts only if it worked: a failed one changes nothing for the pushes
+    /// that need the keys.
     fetches: u64,
-    /// When the last of them ended, and whether it worked.
+    /// When the last fetch ended that was not a renewal, and whether it
+    /// worked, or a renewal has since.
     last: Option<(Instant, bool)>,
+}
+
+/// Until when no push fetches the keys, because that has just failed.
+#[derive(Default)]
+struct HoldBack {
+    until: Option<Instant>,
+    /// How many fetches in a row have failed, renewals aside.
+    failures: u32,
 }
 
 /// What to do for a token that names a key.
@@ -241,7 +279,7 @@ impl PushVerifier {
     /// no such header.
     ///
     /// Fetches Google's public keys first when it has none that are up to
-    /// date.
+    /// date, or when those it has soon will not be.
     ///
     /// # Errors
     ///
@@ -270,11 +308,16 @@ impl PushVerifier {
         token.check(&inner.audience, &inner.service_account, now_in_seconds()?)
     }
 
-    /// Google's public keys, fetched again when they are out of date, or
-    /// when they lack the key named `key_id` and the last fetch ended more
-    /// than a minute ago.
+    /// Google's public keys, fetched again when they are out of date or soon
+    /// will be, or when they lack the key named `key_id` and the last fetch
+    /// ended more than a minute ago.
     async fn keys_for(&self, key_id: &str) -> Result<Arc<Keys>, PushAuthError> {
         let inner = &*self.inner;
+        if lock(&inner.cache).renewal_is_due() {
+            if let Some(keys) = self.renew_keys().await {
+                return Ok(keys);
+            }
+        }
         let seen = {
             let cache = lock(&inner.cache);
             match cache.plan(key_id) {
@@ -283,35 +326,62 @@ impl PushVerifier {
                 Plan::Fetch => cache.fetches,
             }
         };
-        let mut held_back_until = inner.fetching.lock().await;
+        let mut hold_back = inner.fetching.lock().await;
         match lock(&inner.cache).plan_after_waiting(seen, key_id) {
             Plan::Use(keys) => return Ok(keys),
             Plan::Fail(why) => return Err(PushAuthError::Keys(why.into())),
             Plan::Fetch => {}
         }
-        if held_back_until.is_some_and(|until| Instant::now() < until) {
+        if hold_back.is_on() {
             return Err(PushAuthError::Keys(
-                "fetching them ran into the time limit seconds ago".into(),
+                "fetching them failed seconds ago".into(),
             ));
         }
-        let traced = trace::Request::new(methods::GOOGLE_PUBLIC_KEYS);
-        let fetched = trace::fetch(&traced, self.fetch_keys(&traced)).await;
-        let timed_out = fetched.as_ref().is_err_and(|error| {
-            let error = error.downcast_ref::<TransportError>();
-            error.is_some_and(TransportError::is_timeout)
-        });
-        *held_back_until = timed_out.then(|| Instant::now() + HOLD_BACK);
+        let fetched = self.fetch_keys(inner.timeout).await;
+        hold_back.note(fetched.as_ref().err());
         let mut cache = lock(&inner.cache);
         cache.fetches += 1;
         cache.last = Some((Instant::now(), fetched.is_ok()));
-        let keys = Arc::new(fetched.map_err(PushAuthError::Keys)?);
-        cache.keys = Some(Arc::clone(&keys));
-        Ok(keys)
+        Ok(cache.keep(fetched.map_err(PushAuthError::Keys)?))
     }
 
-    /// Fetches Google's keys, noting the status of the answer for `traced`.
-    async fn fetch_keys(&self, traced: &trace::Request) -> Result<Keys, BoxError> {
+    /// Fetches the keys while those there are still good, unless another push
+    /// is fetching them. A failure changes nothing but when the keys are
+    /// renewed next.
+    async fn renew_keys(&self) -> Option<Arc<Keys>> {
         let inner = &*self.inner;
+        let hold_back = inner.fetching.try_lock().ok()?;
+        // Another push may have renewed them a moment ago.
+        if hold_back.is_on() || !lock(&inner.cache).renewal_is_due() {
+            return None;
+        }
+        let fetched = self.fetch_keys(RENEWAL_TIMEOUT.min(inner.timeout)).await;
+        let mut cache = lock(&inner.cache);
+        let Ok(keys) = fetched else {
+            cache.renew_from = Some(Instant::now() + RENEW_AGAIN_AFTER);
+            return None;
+        };
+        cache.fetches += 1;
+        // What failed before does not stand any more. When it did stays, for
+        // the minute between fetches for an unknown key.
+        if let Some((_, worked)) = &mut cache.last {
+            *worked = true;
+        }
+        Some(cache.keep(keys))
+    }
+
+    /// Fetches Google's keys. Gives up after `limit`.
+    async fn fetch_keys(&self, limit: Duration) -> Result<Keys, BoxError> {
+        let traced = trace::Request::new(methods::GOOGLE_PUBLIC_KEYS);
+        trace::fetch(&traced, self.request_keys(limit, &traced)).await
+    }
+
+    /// Asks Google for its keys, noting the status of the answer for `traced`.
+    async fn request_keys(
+        &self,
+        limit: Duration,
+        traced: &trace::Request,
+    ) -> Result<Keys, BoxError> {
         let request = Request::builder()
             .method(Method::GET)
             .uri(KEYS_URL)
@@ -319,14 +389,14 @@ impl PushVerifier {
             .extension(methods::GOOGLE_PUBLIC_KEYS)
             .body(Vec::new())?;
         // One limit for the head and the body of the answer together.
-        let ends = deadline(inner.timeout);
+        let ends = deadline(limit);
         let too_long = || {
             TransportError::timeout(TimedOut {
                 what: "fetching Google's public keys",
-                limit: inner.timeout,
+                limit,
             })
         };
-        let (head, body) = within(ends, inner.transport.send(request))
+        let (head, body) = within(ends, self.inner.transport.send(request))
             .await
             .unwrap_or_else(|| Err(too_long()))?
             .into_parts();
@@ -389,7 +459,8 @@ impl PushVerifierBuilder {
     }
 
     /// How long fetching Google's public keys may take, 30 seconds unless set
-    /// here. A limit of more than thirty years is no limit.
+    /// here. A limit of more than thirty years is no limit. Renewing keys that
+    /// are still good takes three seconds at most, whatever is set here.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -445,6 +516,24 @@ impl fmt::Debug for PushVerifierBuilder {
 }
 
 impl KeyCache {
+    /// Keeps keys that were just fetched.
+    fn keep(&mut self, keys: Keys) -> Arc<Keys> {
+        let keys = Arc::new(keys);
+        let kept_for = keys.fresh_until.saturating_duration_since(Instant::now());
+        self.renew_from = (kept_for > 2 * RENEW_AHEAD).then(|| keys.fresh_until - RENEW_AHEAD);
+        self.keys = Some(Arc::clone(&keys));
+        keys
+    }
+
+    /// Whether the keys are to be renewed: they are good for as long as that
+    /// takes, but not for much longer.
+    fn renewal_is_due(&self) -> bool {
+        let now = Instant::now();
+        let keys = self.keys.as_ref();
+        self.renew_from.is_some_and(|from| now >= from)
+            && keys.is_some_and(|keys| now + RENEWAL_TIMEOUT < keys.fresh_until)
+    }
+
     /// What to do for a token that names `key_id`.
     fn plan(&self, key_id: &str) -> Plan {
         let now = Instant::now();
@@ -480,6 +569,27 @@ impl KeyCache {
             return Plan::Fail("fetching them failed for another push while this one waited");
         }
         self.plan(key_id)
+    }
+}
+
+impl HoldBack {
+    /// Whether no push is to fetch the keys now.
+    fn is_on(&self) -> bool {
+        self.until.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Notes how a fetch ended: with `error`, or well.
+    fn note(&mut self, error: Option<&BoxError>) {
+        let Some(error) = error else {
+            *self = Self::default();
+            return;
+        };
+        self.failures = self.failures.saturating_add(1);
+        let timed_out = error
+            .downcast_ref::<TransportError>()
+            .is_some_and(TransportError::is_timeout);
+        self.until =
+            (timed_out || self.failures >= FAILURES_IN_A_ROW).then(|| Instant::now() + HOLD_BACK);
     }
 }
 
@@ -933,6 +1043,12 @@ mod tests {
         requests: Vec<Seen>,
     }
 
+    /// How long the keys of a new [`KeyServer`] are good for.
+    const KEPT: Duration = Duration::from_secs(21_330);
+
+    /// When they are renewed.
+    const RENEWED_FROM: Duration = Duration::from_secs(21_330 - 3600);
+
     #[derive(Clone)]
     struct KeyServer(Arc<Mutex<Google>>);
 
@@ -1002,6 +1118,18 @@ mod tests {
                 Ok(response.body(body).unwrap())
             })
         }
+    }
+
+    /// Checks a push in a task of its own, up to where it waits for Google or
+    /// for another push.
+    async fn start(
+        verifier: &PushVerifier,
+        authorization: &str,
+    ) -> tokio::task::JoinHandle<Result<PushToken, PushAuthError>> {
+        let (verifier, authorization) = (verifier.clone(), authorization.to_owned());
+        let check = tokio::spawn(async move { verifier.verify(&authorization).await });
+        tokio::task::yield_now().await;
+        check
     }
 
     async fn verify(claims: &Value) -> Result<PushToken, PushAuthError> {
@@ -1374,6 +1502,222 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn fails_pushes_at_once_after_three_fetches_in_a_row_failed() {
+        for status in [503, 0] {
+            let server = KeyServer::new();
+            server.google().status = status;
+            let verifier = server.verifier();
+            let push = authorization(&claims());
+            // And after one more, once the ten seconds are over.
+            for fetches in [3, 4] {
+                for _ in 0..20 {
+                    let error = verifier.verify(&push).await.unwrap_err();
+                    assert!(matches!(error, PushAuthError::Keys(_)), "{error:?}");
+                }
+                assert_eq!(server.fetches(), fetches);
+                tokio::time::advance(HOLD_BACK).await;
+            }
+            // Once one works, the count starts over.
+            server.google().status = 200;
+            verifier.verify(&push).await.unwrap();
+            tokio::time::advance(KEPT).await;
+            server.google().status = status;
+            for _ in 0..2 {
+                verifier.verify(&push).await.unwrap_err();
+            }
+            server.google().status = 200;
+            verifier.verify(&push).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renews_the_keys_in_their_last_hour() {
+        let server = KeyServer::new();
+        let verifier = server.verifier();
+        let push = authorization(&claims());
+        verifier.verify(&push).await.unwrap();
+        // The new ones in turn.
+        for fetches in [2, 3] {
+            tokio::time::advance(RENEWED_FROM - Duration::from_secs(1)).await;
+            verifier.verify(&push).await.unwrap();
+            assert_eq!(server.fetches(), fetches - 1);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            for _ in 0..2 {
+                verifier.verify(&push).await.unwrap();
+                assert_eq!(server.fetches(), fetches);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checks_pushes_for_an_hour_while_google_cannot_be_reached() {
+        for (status, delay, longest_wait) in [(503, 0, 0), (0, 0, 0), (200, 3600, 3)] {
+            let server = KeyServer::new();
+            let verifier = server.verifier();
+            let push = authorization(&claims());
+            verifier.verify(&push).await.unwrap();
+            tokio::time::advance(RENEWED_FROM).await;
+            server.google().status = status;
+            server.google().delay = Duration::from_secs(delay);
+            let since = Instant::now();
+            let mut waited = Duration::ZERO;
+            while since.elapsed() < RENEW_AHEAD - Duration::from_secs(10) {
+                let started = Instant::now();
+                verifier.verify(&push).await.unwrap();
+                waited = waited.max(started.elapsed());
+                tokio::time::advance(Duration::from_secs(5)).await;
+            }
+            assert_eq!(waited, Duration::from_secs(longest_wait));
+            // One try a minute, not one for each push.
+            let tries = server.fetches() - 1;
+            assert!((50..=60).contains(&tries), "{tries}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lets_no_push_wait_for_the_one_that_renews_the_keys() {
+        let server = KeyServer::new();
+        let verifier = server.verifier();
+        let push = authorization(&claims());
+        verifier.verify(&push).await.unwrap();
+        tokio::time::advance(RENEWED_FROM).await;
+        server.google().delay = Duration::from_secs(2);
+        // The first is gone before Google answers, so the next takes over.
+        for fetches in [2, 3] {
+            let renewing = start(&verifier, &push).await;
+            let started = Instant::now();
+            for _ in 0..3 {
+                verifier.verify(&push).await.unwrap();
+            }
+            assert_eq!(started.elapsed(), Duration::ZERO);
+            assert_eq!(server.fetches(), fetches);
+            renewing.abort();
+            assert!(renewing.await.unwrap_err().is_cancelled());
+        }
+        verifier.verify(&push).await.unwrap();
+        verifier.verify(&push).await.unwrap();
+        assert_eq!(server.fetches(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renews_no_keys_that_could_run_out_meanwhile() {
+        let server = KeyServer::new();
+        let verifier = server.verifier();
+        let push = authorization(&claims());
+        verifier.verify(&push).await.unwrap();
+        tokio::time::advance(KEPT - RENEWAL_TIMEOUT).await;
+        server.google().delay = Duration::from_secs(3600);
+        let started = Instant::now();
+        verifier.verify(&push).await.unwrap();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(server.fetches(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn takes_a_new_key_from_the_renewal_it_waited_for() {
+        // After a renewal that failed, it fetches the keys itself.
+        for (status, fetches) in [(200, 2), (503, 3)] {
+            let server = KeyServer::new();
+            let verifier = server.verifier();
+            let known = authorization(&claims());
+            let new = format!("Bearer {}", sign(other_key(), &header("new"), &claims()));
+            verifier.verify(&known).await.unwrap();
+            tokio::time::advance(RENEWED_FROM).await;
+            {
+                let mut google = server.google();
+                google.body = json!({
+                    "keys": [jwk("google", google_key()), jwk("new", other_key())],
+                });
+                google.status = status;
+                google.delay = Duration::from_secs(2);
+            }
+            let renewing = start(&verifier, &known).await;
+            let waiting = start(&verifier, &new).await;
+            assert_eq!(server.fetches(), 2);
+            renewing.await.unwrap().unwrap();
+            server.google().status = 200;
+            waiting.await.unwrap().unwrap();
+            assert_eq!(server.fetches(), fetches);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renewing_the_keys_changes_nothing_for_a_key_they_lack() {
+        let server = KeyServer::new();
+        let verifier = server.verifier();
+        let known = authorization(&claims());
+        let new = format!("Bearer {}", sign(other_key(), &header("new"), &claims()));
+        verifier.verify(&known).await.unwrap();
+        tokio::time::advance(RENEWED_FROM - Duration::from_secs(30)).await;
+        // A fetch for a key the verifier does not have fails, half a minute
+        // before the keys are renewed.
+        server.google().status = 503;
+        let error = verifier.verify(&new).await.unwrap_err();
+        assert!(matches!(error, PushAuthError::Keys(_)), "{error:?}");
+        assert_eq!(server.fetches(), 2);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        server.google().status = 200;
+        verifier.verify(&known).await.unwrap();
+        assert_eq!(server.fetches(), 3);
+        // The minute since that fetch goes on, but its failure is made good.
+        let error = verifier.verify(&new).await.unwrap_err();
+        assert!(matches!(error, PushAuthError::UnknownKey), "{error:?}");
+        assert_eq!(server.fetches(), 3);
+        // Once it is over, a key that Google has added since the renewal is
+        // fetched, however short a while ago that was.
+        server.google().body = json!({
+            "keys": [jwk("google", google_key()), jwk("new", other_key())],
+        });
+        tokio::time::advance(Duration::from_secs(30)).await;
+        verifier.verify(&new).await.unwrap();
+        assert_eq!(server.fetches(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn looks_for_the_key_of_a_push_in_what_that_push_renewed() {
+        let server = KeyServer::new();
+        let verifier = server.verifier();
+        verifier.verify(&authorization(&claims())).await.unwrap();
+        tokio::time::advance(RENEWED_FROM).await;
+        let unknown = format!("Bearer {}", sign(other_key(), &header("new"), &claims()));
+        let error = verifier.verify(&unknown).await.unwrap_err();
+        assert!(matches!(error, PushAuthError::UnknownKey), "{error:?}");
+        assert_eq!(server.fetches(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renews_no_keys_seconds_after_a_fetch_ran_into_the_time_limit() {
+        let server = KeyServer::new();
+        let verifier = PushVerifier::with_transport(server.clone())
+            .audience(AUDIENCE)
+            .service_account(SERVICE_ACCOUNT)
+            .timeout(Duration::from_secs(90))
+            .build()
+            .unwrap();
+        let known = authorization(&claims());
+        let unknown = format!("Bearer {}", sign(other_key(), &header("new"), &claims()));
+        verifier.verify(&known).await.unwrap();
+        tokio::time::advance(RENEWED_FROM).await;
+        server.google().delay = Duration::from_secs(3600);
+        // Three seconds for the keys that are still good, and then all the
+        // time there is for the key they lack.
+        for (push, works, waits, fetches) in [
+            (&unknown, false, 3 + 90, 3),
+            (&known, true, 0, 3),
+            (&known, true, 0, 3),
+        ] {
+            let started = Instant::now();
+            assert_eq!(verifier.verify(push).await.is_ok(), works);
+            assert_eq!(started.elapsed(), Duration::from_secs(waits));
+            assert_eq!(server.fetches(), fetches);
+        }
+        tokio::time::advance(HOLD_BACK).await;
+        let started = Instant::now();
+        verifier.verify(&known).await.unwrap();
+        assert_eq!(started.elapsed(), RENEWAL_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn fetches_the_keys_again_for_a_new_key_at_most_once_a_minute() {
         let server = KeyServer::new();
         let verifier = server.verifier();
@@ -1428,6 +1772,7 @@ mod tests {
         };
         let cache = |fresh_for, last| KeyCache {
             keys: keys(fresh_for),
+            renew_from: None,
             fetches: 1,
             last,
         };
@@ -1480,6 +1825,7 @@ mod tests {
         let now = Instant::now();
         let fetched = |fresh_for, worked| KeyCache {
             keys: keys(fresh_for),
+            renew_from: None,
             fetches: 2,
             last: Some((now, worked)),
         };

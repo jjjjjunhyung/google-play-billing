@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::{DeveloperNotification, ParseError};
+use super::{DeveloperNotification, ParseError, is_known};
 use crate::conceal::debug_concealing;
+use crate::json;
 
 /// The JSON body Cloud Pub/Sub posts to a push endpoint.
 ///
@@ -62,7 +63,10 @@ impl PushEnvelope {
     /// one whose message has no ID: Pub/Sub always assigns one, and without
     /// it repeated deliveries could not be told apart.
     pub fn from_slice(body: &[u8]) -> Result<Self, ParseError> {
-        serde_json::from_slice(body).map_err(|error| ParseError::Envelope(error.into()))
+        let wire: WireEnvelope = json::read(body, is_known)
+            .map_err(|error| ParseError::Envelope(error.describe("the push envelope").into()))?;
+        wire.try_into()
+            .map_err(|why: &str| ParseError::Envelope(why.into()))
     }
 
     /// Decodes the developer notification the message carries.

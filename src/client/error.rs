@@ -6,8 +6,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::members;
+use super::operation::Operation;
 use super::transport::TransportError;
-use crate::BoxError;
+use crate::{BoxError, json};
 
 /// What stands in an error for a purchase token the server echoed.
 const PURCHASE_TOKEN: &str = "[purchase token]";
@@ -133,72 +134,19 @@ impl std::error::Error for TimedOut {}
 
 /// Reads the body of a success response.
 ///
-/// What a parser says about a body it cannot read often quotes the body, and
-/// a server can put into the body what the request carried: the purchase
-/// token, or the access token. So the error tells only where reading stopped:
-/// the member, the line and the column. The member is named by the keys that
-/// lead to it, and those come from the body too. A key that is not a member
-/// name of the responses this crate reads is shown as `?`, and a token is
-/// blotted out of the names like out of any other text, since nothing keeps
-/// a token from reading like a member name.
+/// A server can put into the body what the request carried: the purchase
+/// token, or the access token. The error does not quote the body, and names
+/// the member where reading stopped by the member names of the responses only.
+/// Nothing keeps a token from reading like one of those, so the tokens are
+/// blotted out of the names like out of any other text.
 pub(crate) fn decode<T: DeserializeOwned>(
     body: &[u8],
     blotter: &mut Blotter<'_>,
 ) -> Result<T, Error> {
-    use serde_json::error::Category;
-
-    let mut deserializer = serde_json::Deserializer::from_slice(body);
-    let read = serde_path_to_error::deserialize::<_, T>(&mut deserializer)
-        .map_err(|error| (member_path(error.path()), error.into_inner()))
-        // Nothing but whitespace may follow the value.
-        .and_then(|value| match deserializer.end() {
-            Ok(()) => Ok(value),
-            Err(error) => Err((String::new(), error)),
-        });
-    read.map_err(|(member, error)| {
-        let problem = match error.classify() {
-            Category::Io => "could not be read",
-            Category::Syntax => "is not valid JSON",
-            Category::Eof => "is cut short",
-            Category::Data => "is not what this crate expects",
-        };
-        let member = blotter.blot(&member);
-        let place = if member.is_empty() {
-            String::new()
-        } else {
-            format!(" at `{member}`")
-        };
-        let description = format!(
-            "the response {problem}{place} (line {}, column {})",
-            error.line(),
-            error.column()
-        );
-        Error::Decode(description.into())
+    json::read(body, members::is_known).map_err(|mut unreadable| {
+        unreadable.member = blotter.blot(&unreadable.member);
+        Error::Decode(unreadable.describe("the response").into())
     })
-}
-
-/// Writes the way to a member of a response, such as
-/// `lineItems[1].expiryTime`, with `?` for every key that is not a member
-/// name of the responses this crate reads.
-fn member_path(path: &serde_path_to_error::Path) -> String {
-    use serde_path_to_error::Segment;
-
-    let mut text = String::new();
-    for segment in path.iter() {
-        let name = match segment {
-            Segment::Seq { index } => {
-                text.push_str(&format!("[{index}]"));
-                continue;
-            }
-            Segment::Map { key } if members::is_known(key) => key.as_str(),
-            Segment::Map { .. } | Segment::Enum { .. } | Segment::Unknown => "?",
-        };
-        if !text.is_empty() {
-            text.push('.');
-        }
-        text.push_str(name);
-    }
-    text
 }
 
 /// An error status answered by the Google Play Developer API.
@@ -237,6 +185,8 @@ pub struct ApiError {
     /// `Retry-After` header, or in a `RetryInfo` among the details of the
     /// error. A time in the past counts as no wait.
     pub retry_after: Option<Duration>,
+    /// Behind a reference, which keeps the error small.
+    operation: &'static Operation,
     /// Whether `reasons` holds every reason the error gave. It lacks those
     /// that were not searched for the tokens of the request, and those among
     /// details this crate cannot read.
@@ -257,6 +207,11 @@ pub struct ErrorReason {
 }
 
 impl ApiError {
+    /// The method of the API that answered with this error.
+    pub fn operation(&self) -> Operation {
+        *self.operation
+    }
+
     /// The identifier of the first of the [`reasons`](Self::reasons) that has
     /// one, if any.
     pub fn reason(&self) -> Option<&str> {
@@ -286,11 +241,17 @@ impl ApiError {
     }
 
     /// Whether Google Play has no purchase for the app under the purchase
-    /// token of the request, for the error of a request that fetches a
-    /// purchase. Another try would not help: an app that sent the token gets
-    /// nothing for it, and a notification that names it can be dropped.
+    /// token that a request was to fetch one by. Another try would not help:
+    /// an app that sent the token gets nothing for it, and a notification that
+    /// names it can be dropped.
     ///
-    /// These errors count, by the [`reasons`](Self::reasons) they give:
+    /// Only the errors of [`Subscriptions::get`](super::Subscriptions::get)
+    /// and [`Products::get`](super::Products::get) can say so. For any other
+    /// request this is false, since the same reason means something else
+    /// there: an order that does not exist is `404` with `notFound` too.
+    ///
+    /// Of those two requests, these errors count, by the
+    /// [`reasons`](Self::reasons) they give:
     ///
     /// - `400` with `invalid`, which came for tokens that were made up.
     ///   Google's reference calls it `invalidValue`, and lists
@@ -312,6 +273,9 @@ impl ApiError {
     /// a proxy, or of a wrong
     /// [`base_url`](crate::client::ClientBuilder::base_url).
     pub fn is_invalid_purchase_token(&self) -> bool {
+        if !self.operation.fetches_a_purchase() {
+            return false;
+        }
         let known: &[&str] = match self.status {
             400 => &["invalid", "invalidValue", "purchaseTokenMismatch"],
             404 => &["notFound", "unsupportedDocType"],
@@ -398,6 +362,7 @@ impl ApiError {
     /// carried. `retry_after` is the value of the `Retry-After` header of the
     /// response, if it had one, and `now` the time the response arrived.
     pub(crate) fn from_response(
+        operation: &'static Operation,
         status: u16,
         body: &[u8],
         retry_after: Option<&[u8]>,
@@ -436,6 +401,7 @@ impl ApiError {
                 status_name: None,
                 reasons: Vec::new(),
                 retry_after,
+                operation,
                 has_every_reason: false,
             };
         };
@@ -466,6 +432,7 @@ impl ApiError {
             status_name,
             reasons,
             retry_after,
+            operation,
             has_every_reason,
         }
     }
@@ -973,6 +940,7 @@ impl fmt::Debug for ApiError {
         };
         formatter
             .debug_struct("ApiError")
+            .field("operation", &self.operation.id())
             .field("status", &self.status)
             .field("message", &self.message)
             .field("status_name", &self.status_name)
@@ -1022,12 +990,14 @@ mod tests {
         ACCESS_TOKEN, ApiError, Blotter, KEPT_BYTES, PURCHASE_TOKEN as BLOTTED_OUT, REFUND_TOKEN,
         Secret, retry_after_header,
     };
+    use crate::client::methods;
 
     /// The error a fetch of the purchase `purchase_token` gets from a
     /// response with `body` and the `Retry-After` header `retry_after`, with
     /// the access token `access_token`.
     fn error_of(body: &str, retry_after: Option<&str>, purchase_token: &str) -> ApiError {
         ApiError::from_response(
+            &methods::SUBSCRIPTIONS_V2_GET,
             503,
             body.as_bytes(),
             retry_after.map(str::as_bytes),
@@ -1279,6 +1249,7 @@ mod tests {
         };
 
         let of_a_review = ApiError::from_response(
+            &methods::ORDERS_REVIEW_REFUND,
             502,
             body,
             None,
@@ -1286,6 +1257,7 @@ mod tests {
             &mut Blotter::for_request(refund_token, ""),
         );
         let of_a_fetch = ApiError::from_response(
+            &methods::SUBSCRIPTIONS_V2_GET,
             502,
             b"<html>Bad Gateway</html>",
             None,
@@ -1293,6 +1265,7 @@ mod tests {
             &mut Blotter::for_request(Secret::PurchaseToken("PURCH4SE"), ""),
         );
         let of_an_order = ApiError::from_response(
+            &methods::ORDERS_GET,
             502,
             b"<html>Bad Gateway</html>",
             None,

@@ -54,12 +54,21 @@ impl Operation {
     /// acknowledgement, a consumption, a cancellation, a deferral or a
     /// refund. Only the methods that fetch change nothing.
     ///
+    /// Go by this and not by the HTTP method: a fetch with a long query is
+    /// sent as a `POST` (see [`Transport`](super::Transport)).
+    ///
     /// A request that changes something and fails without an answer may
     /// have been carried out, so sending it again can repeat the change.
     /// That is safe only when the failure says the request was not sent:
     /// see [`TransportError::is_connect`](super::TransportError::is_connect).
     pub fn changes_state(&self) -> bool {
         self.changes_state
+    }
+
+    /// Whether the method fetches the purchase that a purchase token stands
+    /// for.
+    pub(crate) fn fetches_a_purchase(&self) -> bool {
+        [methods::SUBSCRIPTIONS_V2_GET, methods::PRODUCTS_V2_GET].contains(self)
     }
 }
 

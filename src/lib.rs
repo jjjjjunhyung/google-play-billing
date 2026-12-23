@@ -128,6 +128,7 @@
 pub mod client;
 mod conceal;
 pub mod external_transactions;
+mod json;
 pub mod orders;
 pub mod purchases;
 pub mod rtdn;

@@ -87,14 +87,8 @@ async fn push(State(app): State<App>, request: Request) -> StatusCode {
 
     match handle(&app.client, &notification).await {
         Ok(()) => StatusCode::NO_CONTENT,
-        // Google Play has no purchase under the token, or no longer: trying
-        // again would not help.
-        Err(Error::Api(error)) if error.is_invalid_purchase_token() => {
-            eprintln!("dropping a notification: {error}");
-            StatusCode::NO_CONTENT
-        }
-        // Anything else, such as a time limit that ran out or a service
-        // account without the permission, may pass later.
+        // A failure may pass, such as a time limit that ran out or a service
+        // account without the permission.
         Err(error) => {
             eprintln!("handling a notification failed: {error}");
             StatusCode::SERVICE_UNAVAILABLE
@@ -113,7 +107,10 @@ async fn handle(client: &Client, notification: &DeveloperNotification) -> Result
     let app = client.app(&notification.package_name);
     match &notification.payload {
         Notification::Subscription(change) => {
-            let purchase = app.subscriptions().get(&change.purchase_token).await?;
+            let fetched = app.subscriptions().get(&change.purchase_token).await;
+            let Some(purchase) = found(fetched)? else {
+                return Ok(());
+            };
             println!(
                 "subscription: gives access {}, needs acknowledgement {}",
                 purchase.grants_access(),
@@ -121,7 +118,10 @@ async fn handle(client: &Client, notification: &DeveloperNotification) -> Result
             );
         }
         Notification::OneTimeProduct(change) => {
-            let purchase = app.products().get(&change.purchase_token).await?;
+            let fetched = app.products().get(&change.purchase_token).await;
+            let Some(purchase) = found(fetched)? else {
+                return Ok(());
+            };
             println!(
                 "one-time product: purchased {}, needs acknowledgement {}",
                 purchase.is_purchased(),
@@ -140,4 +140,22 @@ async fn handle(client: &Client, notification: &DeveloperNotification) -> Result
         _ => {}
     }
     Ok(())
+}
+
+/// The purchase that was fetched by the token of a notification, or nothing if
+/// Google Play has none under it, or no longer. The notification is then done
+/// with, as trying again would not help.
+///
+/// Judge only that fetch this way. Anything else a backend does here, such as
+/// fetching the purchase this one replaced, can get the same answer, and then
+/// the notification has to come again.
+fn found<T>(fetched: Result<T, Error>) -> Result<Option<T>, Error> {
+    match fetched {
+        Ok(purchase) => Ok(Some(purchase)),
+        Err(Error::Api(error)) if error.is_invalid_purchase_token() => {
+            eprintln!("dropping a notification: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }

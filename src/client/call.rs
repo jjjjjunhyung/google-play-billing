@@ -15,7 +15,7 @@ pub(crate) type Decoder<T> = fn(&[u8], &mut Blotter<'_>) -> Result<T, Error>;
 
 /// A request that is ready to be sent.
 pub(crate) struct Prepared {
-    pub(crate) operation: Operation,
+    pub(crate) operation: &'static Operation,
     pub(crate) method: Method,
     pub(crate) url: Url,
     pub(crate) body: Option<String>,
