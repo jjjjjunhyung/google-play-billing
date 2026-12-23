@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+Code written for 0.3.0 builds without a change, and the options that this
+release adds are off until you set them. It was tried with test purchases on an
+Android device: a subscription went through a failed payment, a pause, a
+deferral and a revocation, and a one-time product was consumed and refunded.
+
 ### Added
 
 - `ApiError::operation` tells which method of the API answered with the error.
@@ -441,7 +448,8 @@ output and the checks of the arguments shows when it runs.
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.12...v0.3.0
 [0.2.12]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.10...v0.2.11
