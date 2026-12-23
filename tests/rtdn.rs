@@ -11,7 +11,7 @@ use google_play_billing::rtdn::{
     DeveloperNotification, Notification, OneTimeProductNotificationType, ParseError, PushEnvelope,
     RefundReason, SubscriptionNotificationType, VoidedProductType, VoidedRefundType,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 const SUBSCRIPTION_PURCHASED: &str = r#"{
   "version": "1.0",
@@ -673,6 +673,135 @@ fn rejects_body_that_is_not_an_envelope() {
     assert!(error.source().is_some());
 }
 
+/// Everything an error says: its message, its `Debug` output and the messages
+/// of its causes.
+fn all_text(error: &ParseError) -> String {
+    let mut text = format!("{error}\n{error:?}");
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        text.push('\n');
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    text
+}
+
+/// The JSON pointers of the members of `value`, and of the members of those.
+fn pointers(value: &Value) -> Vec<String> {
+    let mut pointers = Vec::new();
+    for (name, value) in value.as_object().into_iter().flatten() {
+        pointers.push(format!("/{name}"));
+        let below = self::pointers(value).into_iter();
+        pointers.extend(below.map(|rest| format!("/{name}{rest}")));
+    }
+    pointers
+}
+
+#[test]
+fn says_which_member_does_not_parse_and_not_what_it_holds() {
+    const SECRET: &str = "S3CRET";
+    fn notification(json: &[u8]) -> Result<(), ParseError> {
+        DeveloperNotification::from_slice(json).map(drop)
+    }
+    fn envelope(json: &[u8]) -> Result<(), ParseError> {
+        PushEnvelope::from_slice(json).map(drop)
+    }
+    type Parse = fn(&[u8]) -> Result<(), ParseError>;
+
+    // Every member there is.
+    let documents: [(Parse, Value); 2] = [
+        (
+            notification,
+            json!({
+                "version": "1.0",
+                "packageName": "com.some.thing",
+                "eventTimeMillis": "1503349566168",
+                "subscriptionNotification": {
+                    "version": "1.0",
+                    "notificationType": 4,
+                    "purchaseToken": "TOKEN",
+                    "subscriptionId": "monthly001",
+                },
+                "oneTimeProductNotification": {
+                    "version": "1.0",
+                    "notificationType": 1,
+                    "purchaseToken": "TOKEN",
+                    "sku": "sword_001",
+                },
+                "voidedPurchaseNotification": {
+                    "purchaseToken": "TOKEN",
+                    "orderId": "GPA.1111",
+                    "productType": 1,
+                    "refundType": 1,
+                },
+                "pendingRefundReviewNotification": {
+                    "version": "1.0",
+                    "pendingRefundToken": "TOKEN",
+                    "orderId": "GPA.1111",
+                    "refundReason": 1,
+                    "obfuscatedAccountId": "account",
+                    "obfuscatedProfileId": "profile",
+                },
+                "testNotification": { "version": "1.0" },
+            }),
+        ),
+        (
+            envelope,
+            json!({
+                "message": {
+                    "data": "e30=",
+                    "messageId": "1",
+                    "message_id": "1",
+                    "publishTime": "2021-02-26T19:13:55.749Z",
+                    "publish_time": "2021-02-26T19:13:55.749Z",
+                    "attributes": { SECRET: "value" },
+                    "orderingKey": "key",
+                },
+                "subscription": "projects/p/subscriptions/s",
+                "deliveryAttempt": 5,
+            }),
+        ),
+    ];
+    for (parse, document) in documents {
+        parse(document.to_string().as_bytes()).unwrap();
+        for pointer in pointers(&document) {
+            let mut broken = document.clone();
+            let member = broken.pointer_mut(&pointer).unwrap();
+            *member = if member.is_string() {
+                json!({ SECRET: SECRET })
+            } else {
+                json!(SECRET)
+            };
+
+            let error = parse(broken.to_string().as_bytes()).unwrap_err();
+
+            // A key of the attributes is as unknown as a value.
+            let path = pointer[1..].replace('/', ".").replace(SECRET, "?");
+            let text = all_text(&error);
+            assert!(text.contains(&format!(" at `{path}` (line 1, ")), "{text}");
+            assert!(!text.contains(SECRET), "{text}");
+        }
+    }
+}
+
+#[test]
+fn says_which_member_is_missing() {
+    for (json, missing) in [
+        (r#"{ "eventTimeMillis": 1 }"#, "packageName"),
+        (r#"{ "packageName": "com.some.thing" }"#, "eventTimeMillis"),
+        (
+            r#"{ "packageName": "com.some.thing", "eventTimeMillis": 1, "subscriptionNotification": {} }"#,
+            "subscriptionNotification.purchaseToken",
+        ),
+    ] {
+        let error = json.parse::<DeveloperNotification>().unwrap_err();
+
+        let cause = error.source().unwrap().to_string();
+        let start = format!("the notification has nothing at `{missing}` (line 1, ");
+        assert!(cause.starts_with(&start), "{cause}");
+    }
+}
+
 #[test]
 fn reports_message_without_data() {
     let envelope: PushEnvelope = r#"{ "message": { "messageId": "1" } }"#.parse().unwrap();
@@ -689,6 +818,21 @@ fn reports_data_that_is_not_base64() {
     let error = envelope.notification().unwrap_err();
 
     assert!(matches!(error, ParseError::Base64(_)), "{error:?}");
+}
+
+#[test]
+fn says_what_is_wrong_with_base64_and_not_what_it_holds() {
+    for (data, why) in [
+        ("AAA*", "invalid symbol at offset 3"),
+        ("AB==", "invalid symbol at offset 1"),
+        ("AAAAA", "invalid length of 5 symbols"),
+        ("AA", "invalid padding"),
+    ] {
+        let error = DeveloperNotification::from_base64(data).unwrap_err();
+
+        assert_eq!(error.source().unwrap().to_string(), why);
+        assert_eq!(format!("{error:?}"), format!("Base64({why:?})"));
+    }
 }
 
 #[test]

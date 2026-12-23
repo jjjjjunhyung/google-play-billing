@@ -189,60 +189,162 @@ async fn hands_the_transport_the_body_of_a_request_that_has_one() {
     assert!(consumption.body().is_empty());
 }
 
-#[tokio::test]
-async fn names_each_request_by_the_method_it_calls() {
-    let fake = Fake::with_status(200, "{}");
-    let client = client_with(&fake);
+/// The purchase token [`call_each_method`] gives.
+const TOKEN: &str = "SECRET_PURCHASE_TOKEN";
+
+/// Calls each method of the API once, and collects the errors.
+async fn call_each_method(client: &Client) -> Vec<Error> {
     let app = client.app(PACKAGE);
     let subscriptions = app.subscriptions();
-    const TOKEN: &str = "SECRET_PURCHASE_TOKEN";
+    let mut errors = Vec::new();
 
-    // Each method once. What they answer does not matter here.
-    let _ = subscriptions.get(TOKEN).raw().await;
-    let _ = subscriptions.acknowledge("monthly001", TOKEN).await;
+    errors.extend(subscriptions.get(TOKEN).raw().await.err());
+    errors.extend(subscriptions.acknowledge("monthly001", TOKEN).await.err());
     let cancellation = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
-    let _ = subscriptions.cancel(TOKEN, &cancellation).await;
-    let _ = subscriptions
-        .revoke(TOKEN, &RevocationContext::full_refund())
-        .await;
+    errors.extend(subscriptions.cancel(TOKEN, &cancellation).await.err());
+    let revocation = RevocationContext::full_refund();
+    errors.extend(subscriptions.revoke(TOKEN, &revocation).await.err());
     let deferral = DeferralContext::new(Duration::from_secs(86_400), "etag-1");
-    let _ = subscriptions.defer(TOKEN, &deferral).raw().await;
+    errors.extend(subscriptions.defer(TOKEN, &deferral).raw().await.err());
     let scheduling = SchedulePlanTransitionRequest::tentative(
         "student_plan",
         "2027-03-01T00:00:00Z".parse().unwrap(),
     );
-    let _ = subscriptions
-        .schedule_plan_transition(TOKEN, &scheduling)
-        .raw()
-        .await;
+    let scheduled = subscriptions.schedule_plan_transition(TOKEN, &scheduling);
+    errors.extend(scheduled.raw().await.err());
     let cancelling = CancelPlanTransitionRequest::new("student_plan");
-    let _ = subscriptions
-        .cancel_plan_transition(TOKEN, &cancelling)
-        .await;
-    let _ = subscriptions
-        .activate_offer_targeting(TOKEN, "winback")
-        .await;
-    let _ = subscriptions
-        .deactivate_offer_targeting(TOKEN, "winback")
-        .await;
-    let _ = app.products().get(TOKEN).raw().await;
-    let _ = app.products().acknowledge("sword_001", TOKEN).await;
-    let _ = app.products().consume("sword_001", TOKEN).await;
-    let _ = app
-        .voided_purchases()
-        .list(&VoidedPurchasesQuery::new())
-        .raw()
-        .await;
-    let _ = app.orders().get("GPA.1111").raw().await;
-    let _ = app.orders().batch_get(&["GPA.1111"]).raw().await;
-    let _ = app.orders().refund("GPA.1111").await;
+    let cancelled = subscriptions.cancel_plan_transition(TOKEN, &cancelling);
+    errors.extend(cancelled.await.err());
+    let activated = subscriptions.activate_offer_targeting(TOKEN, "winback");
+    errors.extend(activated.await.err());
+    let deactivated = subscriptions.deactivate_offer_targeting(TOKEN, "winback");
+    errors.extend(deactivated.await.err());
+
+    errors.extend(app.products().get(TOKEN).raw().await.err());
+    let acknowledged = app.products().acknowledge("sword_001", TOKEN);
+    errors.extend(acknowledged.await.err());
+    errors.extend(app.products().consume("sword_001", TOKEN).await.err());
+
+    let query = VoidedPurchasesQuery::new();
+    errors.extend(app.voided_purchases().list(&query).raw().await.err());
+
+    errors.extend(app.orders().get("GPA.1111").raw().await.err());
+    errors.extend(app.orders().batch_get(&["GPA.1111"]).raw().await.err());
+    errors.extend(app.orders().refund("GPA.1111").await.err());
     let review = OrdersReviewRefundRequest::new("REFUND_TOKEN", RefundPreference::Neutral);
-    let _ = app.orders().review_refund("GPA.1111", &review).await;
+    errors.extend(app.orders().review_refund("GPA.1111", &review).await.err());
+
     let external = app.external_transactions();
-    let _ = external.create("ext-1", &one_time_report()).await;
-    let _ = external.get("ext-1").raw().await;
+    errors.extend(external.create("ext-1", &one_time_report()).await.err());
+    errors.extend(external.get("ext-1").raw().await.err());
     let refund = RefundExternalTransactionRequest::full("2026-03-01T00:00:00Z".parse().unwrap());
-    let _ = external.refund("ext-1", &refund).await;
+    errors.extend(external.refund("ext-1", &refund).await.err());
+    errors
+}
+
+#[tokio::test]
+async fn tells_a_token_without_a_purchase_only_for_a_request_that_fetches_one() {
+    for (status, body) in [
+        (400, r#"{"error":{"errors":[{"reason":"invalid"}]}}"#),
+        (404, r#"{"error":{"errors":[{"reason":"notFound"}]}}"#),
+        (
+            410,
+            r#"{"error":{"errors":[{"reason":"purchaseTokenNoLongerValid"}]}}"#,
+        ),
+    ] {
+        let fake = Fake::with_status(status, body);
+
+        let errors = call_each_method(&client_with(&fake)).await;
+
+        let told: Vec<&str> = errors
+            .iter()
+            .filter_map(Error::as_api_error)
+            .filter(|error| error.is_invalid_purchase_token())
+            .map(|error| error.operation().id())
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "androidpublisher.purchases.subscriptionsv2.get",
+                "androidpublisher.purchases.productsv2.getproductpurchasev2",
+            ],
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_api_error_names_the_method_that_answered_with_it() {
+    let fake = Fake::with_status(503, "");
+
+    let errors = call_each_method(&client_with(&fake)).await;
+
+    let named: Vec<Operation> = errors
+        .iter()
+        .filter_map(Error::as_api_error)
+        .map(|error| error.operation())
+        .collect();
+    let called: Vec<Operation> = fake
+        .requests()
+        .iter()
+        .filter_map(|request| request.extensions().get().copied())
+        .collect();
+    assert_eq!(named, called);
+    assert_eq!(called.len(), 20);
+    let printed = format!("{:?}", errors[0]);
+    assert!(printed.contains(called[0].id()), "{printed}");
+}
+
+#[tokio::test]
+async fn sends_the_query_of_a_fetch_in_the_body_when_the_url_would_be_too_long() {
+    let fake = Fake::with_status(200, r#"{"orders":[{"orderId":"GPA.1"}]}"#);
+    let client = client_with(&fake);
+    let orders = client.app(PACKAGE).orders();
+    let url = format!("{BASE_URL}androidpublisher/v3/applications/{PACKAGE}/orders:batchGet");
+    // Each ID adds as much to the query as an order ID of Google's does. The
+    // first pads the URL to 8000 bytes.
+    let ids: Vec<String> = (0..1000)
+        .map(|n| format!("GPA.3300-0000-0000-{n:05}"))
+        .collect();
+    let query = |ids: &[String]| {
+        let pairs: Vec<String> = ids.iter().map(|id| format!("orderIds={id}")).collect();
+        pairs.join("&")
+    };
+    let mut fitting = ids[..230].to_vec();
+    let short_by = 8000 - (url.len() + 1 + query(&fitting).len());
+    fitting[0].push_str(&"0".repeat(short_by));
+    let mut too_long = fitting.clone();
+    too_long[0].push('0');
+
+    for ids in [&fitting, &too_long, &ids] {
+        let fetched = orders.batch_get(ids).await.unwrap();
+        assert_eq!(fetched.len(), 1);
+    }
+
+    let requests = fake.requests();
+    assert_eq!(requests[0].method(), http::Method::GET);
+    assert_eq!(requests[0].uri().to_string().len(), 8000);
+    assert!(requests[0].body().is_empty());
+    for (request, ids) in requests[1..].iter().zip([&too_long, &ids]) {
+        assert_eq!(request.method(), http::Method::POST);
+        assert_eq!(request.uri().to_string(), url);
+        let headers = request.headers();
+        assert_eq!(headers["x-http-method-override"], "GET");
+        assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
+        assert_eq!(request.body(), query(ids).as_bytes());
+        // It is still a fetch, which a transport may send again.
+        let operation = request.extensions().get::<Operation>().unwrap();
+        assert_eq!(operation.id(), "androidpublisher.orders.batchget");
+        assert!(!operation.changes_state());
+    }
+}
+
+#[tokio::test]
+async fn names_each_request_by_the_method_it_calls() {
+    let fake = Fake::with_status(200, "{}");
+
+    // What they answer does not matter here.
+    call_each_method(&client_with(&fake)).await;
 
     let requests = fake.requests();
     let named: Vec<(&str, bool)> = requests

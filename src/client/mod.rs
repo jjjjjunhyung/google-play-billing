@@ -173,6 +173,7 @@
 //! | Fetch a one-time product by the token of a subscription | `404`, `unsupportedDocType` |
 //! | Fetch a subscription by the token of a one-time product | `404`, `notFound` |
 //! | Anything, for an account not invited in the Play Console, or invited minutes ago | `401`, `permissionDenied` |
+//! | Fetch an order that does not exist, or a batch with one | `404`, `notFound` |
 //! | Acknowledge a subscription again | Success |
 //! | Acknowledge or consume a purchase that was refunded or has ended, or with the ID of another product | `400`, `productNotOwnedByUser` |
 //! | Cancel a subscription that has ended | Success |
@@ -342,14 +343,14 @@ impl Client {
     /// request carries in its path or its body, if it carries one.
     async fn send<T>(
         &self,
-        operation: Operation,
+        operation: &'static Operation,
         method: Method,
         url: Url,
         body: Option<String>,
         secret: Secret<'_>,
         read: impl FnOnce(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let traced = trace::Request::new(operation);
+        let traced = trace::Request::new(*operation);
         let exchange = self.exchange(operation, method, url, body, secret, read, &traced);
         trace::client_request(&traced, exchange).await
     }
@@ -359,7 +360,7 @@ impl Client {
     #[allow(clippy::too_many_arguments)]
     async fn exchange<T>(
         &self,
-        operation: Operation,
+        operation: &'static Operation,
         method: Method,
         url: Url,
         body: Option<String>,
@@ -377,7 +378,7 @@ impl Client {
                 }))
             })?
             .map_err(Error::Auth)?;
-        let request = http_request(operation, method, &url, body, &access_token)?;
+        let request = http_request(operation, method, url, body, &access_token)?;
         // One limit for the head and the body of the response together.
         let ends = deadline(inner.timeout);
         let too_long = || {
@@ -405,6 +406,7 @@ impl Client {
             // The status says what went wrong even when the body that came
             // with it could not be read to its end.
             Err(Error::Api(ApiError::from_response(
+                operation,
                 head.status.as_u16(),
                 body.as_deref().unwrap_or_default(),
                 head.headers.get(RETRY_AFTER).map(|value| value.as_bytes()),
@@ -438,15 +440,32 @@ pub(crate) async fn within<F: Future>(
     }
 }
 
+/// How long the URL of a fetch may be, in bytes, before its query goes into the
+/// body instead: as long as HTTP recommends that everyone takes at the least
+/// (RFC 9110, section 4.1). Google takes about twice that, and answers a longer
+/// one with an HTML page.
+const LONGEST_URL: usize = 8000;
+
 /// Writes the HTTP request a transport sends, with `operation` among its
 /// extensions.
+///
+/// A fetch with a query that makes its URL too long becomes a `POST` with the
+/// query in its body, which tells Google to take it for a `GET`. Google's own
+/// client libraries do the same.
 fn http_request(
-    operation: Operation,
+    operation: &'static Operation,
     method: Method,
-    url: &Url,
+    mut url: Url,
     body: Option<String>,
     access_token: &str,
 ) -> Result<http::Request<Vec<u8>>, Error> {
+    let query = url
+        .query()
+        .filter(|_| method == Method::GET && url.as_str().len() > LONGEST_URL)
+        .map(str::to_owned);
+    if query.is_some() {
+        url.set_query(None);
+    }
     let uri: http::Uri = url
         .as_str()
         .parse()
@@ -455,26 +474,32 @@ fn http_request(
         .map_err(|_| Error::Auth("the access token cannot be sent in a header".into()))?;
     authorization.set_sensitive(true);
     let mut request = http::Request::builder()
-        .method(method.clone())
         .uri(uri)
         .header(AUTHORIZATION, authorization)
         .header(http::header::USER_AGENT, USER_AGENT)
-        .extension(operation);
-    let body = match body {
-        Some(body) => {
-            request = request.header(CONTENT_TYPE, "application/json");
-            body.into_bytes()
+        .extension(*operation);
+    let (method, body) = match (query, body) {
+        (Some(query), _) => {
+            request = request
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("x-http-method-override", "GET");
+            (Method::POST, query.into_bytes())
         }
-        None => {
+        (None, Some(body)) => {
+            request = request.header(CONTENT_TYPE, "application/json");
+            (method, body.into_bytes())
+        }
+        (None, None) => {
             // Over HTTP/1.1 Google answers 411 to a POST that states no
             // length.
             if method == Method::POST {
                 request = request.header(CONTENT_LENGTH, "0");
             }
-            Vec::new()
+            (method, Vec::new())
         }
     };
     request
+        .method(method)
         .body(body)
         .map_err(|_| Error::InvalidArgument("the request cannot be written"))
 }
@@ -882,7 +907,7 @@ impl<'a> App<'a> {
     /// path, if it holds one.
     fn get<T: DeserializeOwned>(
         self,
-        operation: Operation,
+        operation: &'static Operation,
         url: Result<Url, Error>,
         purchase_token: Option<&str>,
         decode: Decoder<T>,
@@ -905,7 +930,7 @@ impl<'a> App<'a> {
     /// asked, also when the body that came with the status broke off.
     async fn post(
         self,
-        operation: Operation,
+        operation: &'static Operation,
         url: Url,
         body: Option<String>,
         secret: Secret<'_>,
@@ -921,7 +946,7 @@ impl<'a> App<'a> {
     /// [`post`](Self::post).
     fn post_for<T: DeserializeOwned>(
         self,
-        operation: Operation,
+        operation: &'static Operation,
         request: Result<(Url, String), Error>,
         purchase_token: &str,
     ) -> Call<'a, T> {
@@ -956,7 +981,7 @@ impl<'a> Subscriptions<'a> {
                     .url(&["purchases", "subscriptionsv2", "tokens", purchase_token])
             });
         self.app.get(
-            methods::SUBSCRIPTIONS_V2_GET,
+            &methods::SUBSCRIPTIONS_V2_GET,
             url,
             Some(purchase_token),
             error::decode,
@@ -1076,7 +1101,7 @@ impl<'a> Subscriptions<'a> {
         ])?;
         self.app
             .post(
-                methods::SUBSCRIPTIONS_ACKNOWLEDGE,
+                &methods::SUBSCRIPTIONS_ACKNOWLEDGE,
                 url,
                 Some(body),
                 Secret::PurchaseToken(purchase_token),
@@ -1117,7 +1142,7 @@ impl<'a> Subscriptions<'a> {
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
             .post(
-                methods::SUBSCRIPTIONS_V2_CANCEL,
+                &methods::SUBSCRIPTIONS_V2_CANCEL,
                 url,
                 Some(body),
                 Secret::PurchaseToken(purchase_token),
@@ -1175,7 +1200,7 @@ impl<'a> Subscriptions<'a> {
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
             .post(
-                methods::SUBSCRIPTIONS_V2_REVOKE,
+                &methods::SUBSCRIPTIONS_V2_REVOKE,
                 url,
                 Some(body),
                 Secret::PurchaseToken(purchase_token),
@@ -1209,7 +1234,7 @@ impl<'a> Subscriptions<'a> {
         };
         let request = self.action(purchase_token, "defer", &body);
         self.app
-            .post_for(methods::SUBSCRIPTIONS_V2_DEFER, request, purchase_token)
+            .post_for(&methods::SUBSCRIPTIONS_V2_DEFER, request, purchase_token)
     }
 
     /// Schedules the move of a subscription item to the transition target
@@ -1230,7 +1255,7 @@ impl<'a> Subscriptions<'a> {
     ) -> Call<'a, SchedulePlanTransitionResponse> {
         let request = self.action(purchase_token, "schedulePlanTransition", request);
         self.app.post_for(
-            methods::SUBSCRIPTIONS_V2_SCHEDULE_PLAN_TRANSITION,
+            &methods::SUBSCRIPTIONS_V2_SCHEDULE_PLAN_TRANSITION,
             request,
             purchase_token,
         )
@@ -1265,7 +1290,7 @@ impl<'a> Subscriptions<'a> {
             .url(&["purchases", "subscriptionsv2", "tokens", &action])?;
         self.app
             .post(
-                methods::SUBSCRIPTIONS_V2_CANCEL_PLAN_TRANSITION,
+                &methods::SUBSCRIPTIONS_V2_CANCEL_PLAN_TRANSITION,
                 url,
                 Some(body),
                 Secret::PurchaseToken(purchase_token),
@@ -1301,7 +1326,7 @@ impl<'a> Subscriptions<'a> {
         offer_id: &str,
     ) -> Result<(), Error> {
         self.target_offer(
-            methods::SUBSCRIPTIONS_V2_ACTIVATE_OFFER_TARGETING,
+            &methods::SUBSCRIPTIONS_V2_ACTIVATE_OFFER_TARGETING,
             purchase_token,
             offer_id,
             "activateOfferTargeting",
@@ -1327,7 +1352,7 @@ impl<'a> Subscriptions<'a> {
         offer_id: &str,
     ) -> Result<(), Error> {
         self.target_offer(
-            methods::SUBSCRIPTIONS_V2_DEACTIVATE_OFFER_TARGETING,
+            &methods::SUBSCRIPTIONS_V2_DEACTIVATE_OFFER_TARGETING,
             purchase_token,
             offer_id,
             "deactivateOfferTargeting",
@@ -1354,7 +1379,7 @@ impl<'a> Subscriptions<'a> {
 
     async fn target_offer(
         self,
-        operation: Operation,
+        operation: &'static Operation,
         purchase_token: &str,
         offer_id: &str,
         action: &str,
@@ -1399,7 +1424,7 @@ impl<'a> Products<'a> {
                     .url(&["purchases", "productsv2", "tokens", purchase_token])
             });
         self.app.get(
-            methods::PRODUCTS_V2_GET,
+            &methods::PRODUCTS_V2_GET,
             url,
             Some(purchase_token),
             error::decode,
@@ -1427,7 +1452,7 @@ impl<'a> Products<'a> {
             .url(&["purchases", "products", product_id, "tokens", &action])?;
         self.app
             .post(
-                methods::PRODUCTS_ACKNOWLEDGE,
+                &methods::PRODUCTS_ACKNOWLEDGE,
                 url,
                 Some(EMPTY_OBJECT.to_owned()),
                 Secret::PurchaseToken(purchase_token),
@@ -1458,7 +1483,7 @@ impl<'a> Products<'a> {
         // The method takes no request body.
         self.app
             .post(
-                methods::PRODUCTS_CONSUME,
+                &methods::PRODUCTS_CONSUME,
                 url,
                 None,
                 Secret::PurchaseToken(purchase_token),
@@ -1537,7 +1562,7 @@ impl<'a> VoidedPurchases<'a> {
                 url
             });
         self.app
-            .get(methods::VOIDED_PURCHASES_LIST, url, None, error::decode)
+            .get(&methods::VOIDED_PURCHASES_LIST, url, None, error::decode)
     }
 }
 
@@ -1674,7 +1699,7 @@ impl<'a> Orders<'a> {
         let url = Argument::OrderId
             .check(order_id)
             .and_then(|()| self.app.url(&["orders", order_id]));
-        self.app.get(methods::ORDERS_GET, url, None, error::decode)
+        self.app.get(&methods::ORDERS_GET, url, None, error::decode)
     }
 
     /// Fetches several orders in one request (`orders.batchGet`).
@@ -1686,7 +1711,7 @@ impl<'a> Orders<'a> {
     pub fn batch_get(self, order_ids: &[impl AsRef<str>]) -> Call<'a, Vec<Order>> {
         let url = self.batch_get_url(order_ids);
         self.app
-            .get(methods::ORDERS_BATCH_GET, url, None, |body, blotter| {
+            .get(&methods::ORDERS_BATCH_GET, url, None, |body, blotter| {
                 error::decode::<BatchGetOrdersResponse>(body, blotter)
                     .map(|response| response.orders)
             })
@@ -1844,7 +1869,7 @@ impl<'a> Orders<'a> {
             _ => Secret::None,
         };
         self.app
-            .post(methods::ORDERS_REVIEW_REFUND, url, Some(body), secret)
+            .post(&methods::ORDERS_REVIEW_REFUND, url, Some(body), secret)
             .await
     }
 
@@ -1857,7 +1882,7 @@ impl<'a> Orders<'a> {
         }
         // The method takes no request body.
         self.app
-            .post(methods::ORDERS_REFUND, url, None, Secret::None)
+            .post(&methods::ORDERS_REFUND, url, None, Secret::None)
             .await
     }
 }
@@ -2046,7 +2071,7 @@ impl<'a> ExternalTransactions<'a> {
         };
         self.app
             .post(
-                methods::EXTERNAL_TRANSACTIONS_CREATE,
+                &methods::EXTERNAL_TRANSACTIONS_CREATE,
                 url,
                 Some(body),
                 secret,
@@ -2063,8 +2088,12 @@ impl<'a> ExternalTransactions<'a> {
                 self.app
                     .url(&["externalTransactions", external_transaction_id])
             });
-        self.app
-            .get(methods::EXTERNAL_TRANSACTIONS_GET, url, None, error::decode)
+        self.app.get(
+            &methods::EXTERNAL_TRANSACTIONS_GET,
+            url,
+            None,
+            error::decode,
+        )
     }
 
     /// Reports a refund of the transaction reported as
@@ -2098,7 +2127,7 @@ impl<'a> ExternalTransactions<'a> {
         let body = json_body(request)?;
         self.app
             .post(
-                methods::EXTERNAL_TRANSACTIONS_REFUND,
+                &methods::EXTERNAL_TRANSACTIONS_REFUND,
                 url,
                 Some(body),
                 Secret::None,
