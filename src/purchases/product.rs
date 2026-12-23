@@ -83,6 +83,38 @@ impl ProductPurchaseV2 {
     /// this does not tell whether the user has the product already. Record
     /// the purchase token with what you give, and give it once for each
     /// token.
+    ///
+    /// ```
+    /// use google_play_billing::purchases::ProductPurchaseV2;
+    ///
+    /// /// The products to give for a purchase, and how many of each.
+    /// fn products(purchase: &ProductPurchaseV2) -> Vec<(&str, i32)> {
+    ///     if !purchase.is_purchased() {
+    ///         return Vec::new();
+    ///     }
+    ///     let items = purchase.product_line_item.iter();
+    ///     items
+    ///         .filter_map(|item| {
+    ///             let offer = item.product_offer_details.as_ref();
+    ///             let quantity = offer.and_then(|offer| offer.quantity).unwrap_or(1);
+    ///             Some((item.product_id.as_deref()?, quantity))
+    ///         })
+    ///         .collect()
+    /// }
+    ///
+    /// # fn main() -> Result<(), serde_json::Error> {
+    /// let purchase: ProductPurchaseV2 = serde_json::from_str(
+    ///     r#"{
+    ///         "purchaseStateContext": { "purchaseState": "PURCHASED" },
+    ///         "productLineItem": [
+    ///             { "productId": "coins", "productOfferDetails": { "quantity": 3 } }
+    ///         ]
+    ///     }"#,
+    /// )?;
+    /// assert_eq!(products(&purchase), [("coins", 3)]);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn is_purchased(&self) -> bool {
         self.purchase_state() == PurchaseState::Purchased
     }
