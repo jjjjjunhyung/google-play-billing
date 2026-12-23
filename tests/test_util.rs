@@ -95,6 +95,10 @@ async fn debug_output_leaves_out_the_requests_and_the_bodies() {
          answers_left: 1 }"
     );
     assert_eq!(
+        format!("{:?}", play.requests()),
+        "[SentRequest { called: \"androidpublisher.purchases.productsv2.getproductpurchasev2\", .. }]"
+    );
+    assert_eq!(
         format!("{:?}", Answer::new(404, "SECRET in a body")),
         "Answer { status: 404, body: 16 bytes }"
     );

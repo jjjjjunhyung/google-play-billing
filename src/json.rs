@@ -110,7 +110,8 @@ pub(crate) fn read_skipping<T: DeserializeOwned>(
             Err(stop) => stop,
         };
         let detail = way_to_detail(&stop.way, details)
-            .filter(|_| stop.error.is_data() && skipped.len() < MOST_SKIPPED)
+            .filter(|_| skipped.len() < MOST_SKIPPED)
+            .filter(|_| stop.error.is_data() || is_json(&json))
             .and_then(|way| Some((way, find_name(&json, way)?)));
         let Some((way, name)) = detail else {
             return Err(stop.describe(is_known));
@@ -120,6 +121,13 @@ pub(crate) fn read_skipping<T: DeserializeOwned>(
         // passed over. Everything else stays as it is and where it is.
         json.to_mut()[name].fill(b' ');
     }
+}
+
+/// Whether a text keeps to the grammar of JSON. The parser also stops at a
+/// value that does, such as `1e400`, and calls that an error of the syntax.
+#[cfg(feature = "client")]
+fn is_json(text: &[u8]) -> bool {
+    std::str::from_utf8(text).is_ok_and(|text| serde_json::from_str::<IgnoredAny>(text).is_ok())
 }
 
 fn parse<T: DeserializeOwned>(json: &[u8]) -> Result<T, Stop> {

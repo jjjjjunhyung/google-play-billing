@@ -23,7 +23,10 @@ pub(crate) fn wait_before_retry(
     }
     let asked_for = match error {
         Error::Transport(_) => Duration::ZERO,
-        Error::Api(error) if error.is_retryable() => error.retry_after.unwrap_or_default(),
+        // A wait that was left out can be a long one.
+        Error::Api(error) if error.is_retryable() && !error.hides_wait => {
+            error.retry_after.unwrap_or_default()
+        }
         _ => return None,
     };
     (asked_for <= LONGEST_KEPT).then(|| backoff(sent_again).max(asked_for))
