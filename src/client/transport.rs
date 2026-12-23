@@ -35,6 +35,11 @@ pub type TransportFuture<'a> =
 /// arrived, whatever the status, it hands them back with a [`ResponseBody`]
 /// that reads the rest.
 ///
+/// A fetch is a `GET`, unless it has a query that makes the URL longer than
+/// 8000 bytes, as for a [batch](super::Orders::batch_get) of more than about
+/// 230 orders. Then it is a `POST` with the query in its body, and the header
+/// `x-http-method-override: GET` has Google take it for the fetch it is.
+///
 /// The client reads the head and the body apart, so that a body that breaks
 /// off does not take the status with it. A method that changes something,
 /// such as a refund, is done once Google Play answers with a success status,

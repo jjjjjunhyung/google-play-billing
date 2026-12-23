@@ -17,7 +17,7 @@ default = ["reqwest", "gcp-auth"]
 # The HTTP client for the purchases and orders parts of the Google Play
 # Developer API. It sends its requests through a transport: the one the
 # `reqwest` feature provides, or one the caller writes.
-client = ["dep:http", "dep:serde_path_to_error", "dep:tokio", "dep:url"]
+client = ["dep:http", "dep:tokio", "dep:url"]
 # The transport the client uses unless it is given another, built on
 # reqwest with rustls.
 reqwest = ["client", "dep:reqwest", "reqwest/rustls"]
@@ -46,7 +46,7 @@ jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "system-proxy"], optional = true }
 serde = { version = "1.0.221", features = ["derive"] }
 serde_json = "1.0.60"
-serde_path_to_error = { version = "0.1.20", optional = true }
+serde_path_to_error = "0.1.20"
 thiserror = "2.0.3"
 # The timer, for the time limits of the client, and with `gcp-auth` the
 # tasks that get tokens which may block.

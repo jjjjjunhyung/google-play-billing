@@ -182,13 +182,13 @@ mod auth;
 mod pubsub;
 mod types;
 
-use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use base64::{DecodeError, Engine as _};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::BoxError;
+use crate::{BoxError, json};
 
 #[cfg(feature = "push-auth")]
 pub use auth::{PushAuthError, PushToken, PushVerifier, PushVerifierBuilder};
@@ -199,10 +199,50 @@ pub use types::{
     VoidedProductType, VoidedPurchaseNotification, VoidedRefundType,
 };
 
+/// The member names of a push envelope and of a notification, which an error
+/// may repeat. Any other key is text that whoever made the document chose.
+fn is_known(name: &str) -> bool {
+    matches!(
+        name,
+        "message"
+            | "subscription"
+            | "deliveryAttempt"
+            | "data"
+            | "messageId"
+            | "message_id"
+            | "publishTime"
+            | "publish_time"
+            | "attributes"
+            | "orderingKey"
+            | "version"
+            | "packageName"
+            | "eventTimeMillis"
+            | "subscriptionNotification"
+            | "oneTimeProductNotification"
+            | "voidedPurchaseNotification"
+            | "pendingRefundReviewNotification"
+            | "testNotification"
+            | "notificationType"
+            | "purchaseToken"
+            | "subscriptionId"
+            | "sku"
+            | "orderId"
+            | "productType"
+            | "refundType"
+            | "pendingRefundToken"
+            | "refundReason"
+            | "obfuscatedAccountId"
+            | "obfuscatedProfileId"
+    )
+}
+
 /// Why a notification could not be parsed.
 ///
-/// The underlying cause is available through
-/// [`source`](std::error::Error::source).
+/// The [`source`](std::error::Error::source) says what is wrong. For a JSON
+/// document that could not be read, it names the member, the line and the
+/// column. Neither it nor the `Debug` output quotes what was parsed, which can
+/// hold a purchase token, and a member is named only if this crate knows its
+/// name.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ParseError {
@@ -306,7 +346,8 @@ impl DeveloperNotification {
     /// [`ParseError::Notification`] if the document is not a developer
     /// notification.
     pub fn from_slice(json: &[u8]) -> Result<Self, ParseError> {
-        serde_json::from_slice(json).map_err(|error| ParseError::Notification(error.into()))
+        json::read(json, is_known)
+            .map_err(|error| ParseError::Notification(error.describe("the notification").into()))
     }
 
     /// Decodes the base64 `data` of a Pub/Sub message and parses it.
@@ -322,7 +363,7 @@ impl DeveloperNotification {
         }
         let json = STANDARD
             .decode(data)
-            .map_err(|error| ParseError::Base64(error.into()))?;
+            .map_err(|error| ParseError::Base64(why_not_base64(&error).into()))?;
         Self::from_slice(&json)
     }
 
@@ -336,6 +377,17 @@ impl DeveloperNotification {
             | Notification::Test(_)
             | Notification::Unknown(_) => None,
         }
+    }
+}
+
+/// What `error` says, without the symbol of the data that it quotes.
+fn why_not_base64(error: &DecodeError) -> String {
+    match error {
+        DecodeError::InvalidByte(offset, _) | DecodeError::InvalidLastSymbol { offset, .. } => {
+            format!("invalid symbol at offset {offset}")
+        }
+        DecodeError::InvalidLength(length) => format!("invalid length of {length} symbols"),
+        DecodeError::InvalidPadding => "invalid padding".to_owned(),
     }
 }
 

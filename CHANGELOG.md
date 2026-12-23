@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ApiError::operation` tells which method of the API answered with the error.
+
+### Changed
+
+- `PushVerifier` renews Google's public keys ahead of time, in the last hour that
+  they are good for. When Google cannot be reached then, pushes still check out
+  until those keys run out. One push at a time renews the keys, and waits for
+  three seconds at most.
+- Once three fetches of those keys in a row have failed, the pushes of the next
+  ten seconds that need them fail at once. Each sent Google one more request.
+- `serde_path_to_error` is a dependency without the `client` feature too.
+
+### Fixed
+
+- `ApiError::is_invalid_purchase_token` is true only for an error of
+  `subscriptions().get` or `products().get`. It went by the reason alone, and an
+  order that does not exist has the same one. The `push_endpoint` example drops
+  a notification only when the fetch by its own token says so.
+- `Orders::batch_get` takes 1000 orders, as it says. With more than about 470 the
+  URL was longer than Google takes, and the call failed with `400` and a page of
+  HTML. From about 230 orders on, the request is now a `POST` that has the order
+  IDs in its body and the header `x-http-method-override: GET`, as Google's own
+  libraries send it. A transport of your own gets it that way.
+- `ParseError` does not quote what it could not parse, neither in its `Debug`
+  output nor in its source. A purchase token could end up in a log that way. For
+  JSON that could not be read, the source names the member, the line and the
+  column instead.
+
 ## [0.3.0] - 2026-12-23
 
 This release follows a round of test purchases on an Android device, in which
