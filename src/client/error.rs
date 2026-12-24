@@ -11,6 +11,22 @@ use super::{members, trace};
 use crate::BoxError;
 use crate::json::{self, Unreadable};
 
+/// The reasons that say that a quota ran out.
+const QUOTA_REASONS: [&str; 5] = [
+    "rateLimitExceeded",
+    "userRateLimitExceeded",
+    "quotaExceeded",
+    "dailyLimitExceeded",
+    // The one of an `ErrorInfo`.
+    "RATE_LIMIT_EXCEEDED",
+];
+
+/// The reasons that say that the caller may not do what it asked.
+const PERMISSION_REASONS: [&str; 2] = ["permissionDenied", "userInsufficientPermission"];
+
+/// The reason that says that something else was changing the purchase.
+const CONCURRENT_UPDATE: &str = "concurrentUpdate";
+
 /// What stands in an error for a purchase token the server echoed.
 const PURCHASE_TOKEN: &str = "[purchase token]";
 
@@ -20,6 +36,15 @@ const REFUND_TOKEN: &str = "[refund token]";
 /// What stands in an error for an external transaction token the server
 /// echoed.
 const EXTERNAL_TRANSACTION_TOKEN: &str = "[external transaction token]";
+
+/// What stands in an error for an account ID the server echoed.
+pub(super) const ACCOUNT_ID: &str = "[account ID]";
+
+/// What stands in an error for a profile ID the server echoed.
+pub(super) const PROFILE_ID: &str = "[profile ID]";
+
+/// What stands in an error for a developer payload the server echoed.
+pub(super) const DEVELOPER_PAYLOAD: &str = "[developer payload]";
 
 /// What stands in an error for an access token the server echoed.
 const ACCESS_TOKEN: &str = "[access token]";
@@ -54,6 +79,11 @@ const MOST_COMPARISONS: usize = 100_000;
 /// how else a server may write a body it repeats, so an answer to a request
 /// with a token in its body that is not in Google's error format is not
 /// quoted at all.
+///
+/// What the body of an acknowledgement or of a refund review says of the user
+/// is kept out as well: see
+/// [`acknowledge_with`](super::Subscriptions::acknowledge_with) and
+/// [`review_refund`](super::Orders::review_refund).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -175,9 +205,17 @@ fn undecodable(mut unreadable: Unreadable, blotter: &mut Blotter<'_>) -> Error {
 /// An error status answered by the Google Play Developer API.
 ///
 /// The texts are the ones the server sent, with two changes. The tokens of
-/// the request are blotted out of them, and a text longer than 1024 bytes is
-/// cut. A response that would take too much work to search for the tokens
-/// loses the texts that were not searched.
+/// the request are blotted out of them, and so is what an
+/// [acknowledgement](super::Subscriptions::acknowledge_with) says of the user.
+/// A text longer than 1024 bytes is cut. A response that would take too much
+/// work to search for the tokens loses the texts that were not searched.
+///
+/// The error of a [refund review](super::Orders::review_refund) that lists how
+/// the user used the purchase has less, as any text can repeat that. It has no
+/// message, the name of the status only if it is one of Google's canonical
+/// codes, and only the reasons that say that a quota ran out, that the caller
+/// may not do this, or that something else was changing the purchase. These have
+/// no domain and no message.
 ///
 /// The `Debug` output shows whether there is a
 /// [`retry_after`](Self::retry_after), and not how long it is: the number
@@ -189,9 +227,11 @@ pub struct ApiError {
     /// HTTP status code of the response.
     pub status: u16,
     /// The message Google sent. If the body was not in Google's error format,
-    /// the beginning of the body, or nothing if the request carried a token
-    /// in its body: a refund review, or the report of an external
-    /// transaction with its token.
+    /// the beginning of the body, or nothing if the request carried in its body
+    /// what is kept out of errors: a refund review, the report of an external
+    /// transaction with its token, or an acknowledgement that names the user.
+    /// Nothing also for a refund review that lists how the user used the
+    /// purchase.
     pub message: String,
     /// Google's name for the status, such as `NOT_FOUND`, if the body had one.
     ///
@@ -218,8 +258,9 @@ pub struct ApiError {
     /// Behind a reference, which keeps the error small.
     operation: &'static Operation,
     /// Whether `reasons` holds every reason the error gave. It lacks those
-    /// that were not searched for the tokens of the request, and those among
-    /// details this crate cannot read.
+    /// that were not searched for the tokens of the request, those among
+    /// details this crate cannot read, and those that `keep_known_names` left
+    /// out.
     has_every_reason: bool,
 }
 
@@ -255,6 +296,27 @@ impl ApiError {
         self.reasons
             .iter()
             .any(|entry| entry.reason.as_deref() == Some(reason))
+    }
+
+    /// Leaves out what may repeat something the request said of the user. What
+    /// stays is what this crate has a constant for: Google's names of the
+    /// status, and the reasons that a request which changes something can be
+    /// judged by.
+    pub(super) fn keep_known_names(&mut self) {
+        self.message.clear();
+        self.status_name = canonical(self.status_name.as_deref()).map(str::to_owned);
+        let given = self.reasons.len();
+        self.reasons.retain(|entry| {
+            entry.reason.as_deref().is_some_and(|reason| {
+                QUOTA_REASONS.contains(&reason)
+                    || PERMISSION_REASONS.contains(&reason)
+                    || reason == CONCURRENT_UPDATE
+            })
+        });
+        self.has_every_reason &= self.reasons.len() == given;
+        for entry in &mut self.reasons {
+            (entry.domain, entry.message) = (None, None);
+        }
     }
 
     /// Whether the status is 404 Not Found.
@@ -387,15 +449,7 @@ impl ApiError {
 
     /// Whether a quota ran out and Google answered `403` instead of `429`.
     fn is_forbidden_by_quota(&self) -> bool {
-        const REASONS: [&str; 5] = [
-            "rateLimitExceeded",
-            "userRateLimitExceeded",
-            "quotaExceeded",
-            "dailyLimitExceeded",
-            // The one of an `ErrorInfo`.
-            "RATE_LIMIT_EXCEEDED",
-        ];
-        self.status == 403 && REASONS.iter().any(|reason| self.gives_reason(reason))
+        self.status == 403 && QUOTA_REASONS.iter().any(|reason| self.gives_reason(reason))
     }
 
     /// Whether Google turned the request down with `409 Conflict` and the
@@ -412,7 +466,7 @@ impl ApiError {
     /// [`ALREADY_EXISTS`](Self::is_already_exists). The reason is the one the
     /// client keeps, as for [`is_already_exists`](Self::is_already_exists).
     pub fn is_concurrent_update(&self) -> bool {
-        self.status == 409 && self.gives_reason("concurrentUpdate")
+        self.status == 409 && self.gives_reason(CONCURRENT_UPDATE)
     }
 
     /// Whether the same request may succeed later: the status is 429 Too Many
@@ -533,11 +587,37 @@ impl ApiError {
 fn names_a_permission(status_name: Option<&str>, reasons: &[ErrorReason]) -> bool {
     status_name == Some("PERMISSION_DENIED")
         || reasons.iter().any(|entry| {
-            matches!(
-                entry.reason.as_deref(),
-                Some("permissionDenied" | "userInsufficientPermission")
-            )
+            let reason = entry.reason.as_deref();
+            reason.is_some_and(|reason| PERMISSION_REASONS.contains(&reason))
         })
+}
+
+/// The canonical codes of `google.rpc.Code`, by the names Google's error
+/// answers give them.
+const CANONICAL_CODES: [&str; 17] = [
+    "OK",
+    "CANCELLED",
+    "UNKNOWN",
+    "INVALID_ARGUMENT",
+    "DEADLINE_EXCEEDED",
+    "NOT_FOUND",
+    "ALREADY_EXISTS",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "RESOURCE_EXHAUSTED",
+    "FAILED_PRECONDITION",
+    "ABORTED",
+    "OUT_OF_RANGE",
+    "UNIMPLEMENTED",
+    "INTERNAL",
+    "UNAVAILABLE",
+    "DATA_LOSS",
+];
+
+/// Google's name for a status as this crate spells it, or nothing for a name
+/// that is not one of the canonical codes.
+pub(super) fn canonical(name: Option<&str>) -> Option<&'static str> {
+    CANONICAL_CODES.into_iter().find(|&code| Some(code) == name)
 }
 
 /// Reads the value of a `Retry-After` header: a number of seconds, or the
@@ -554,9 +634,15 @@ fn retry_after_header(value: &str, now: Timestamp) -> Option<Duration> {
     Some(Duration::try_from(at.duration_since(now)).unwrap_or(Duration::ZERO))
 }
 
-/// The details of an error in Google's format, read for what an `ErrorInfo`
-/// names if `NAMES`, and for how long a `RetryInfo` says to wait if not. An
-/// error can come without any. `None` stands for details that this crate
+/// What [`details`] are read for: how long a `RetryInfo` says to wait.
+const WAIT: u8 = 0;
+/// What an `ErrorInfo` names, wherever its type stands.
+const NAMES: u8 = 1;
+/// What an `ErrorInfo` names after its type.
+const NAMES_AFTER_TYPE: u8 = 2;
+
+/// The details of an error in Google's format, read for what `READ_FOR` says.
+/// An error can come without any. `None` stands for details that this crate
 /// cannot read.
 ///
 /// The details are read apart from the rest of the error, so that details
@@ -570,15 +656,15 @@ fn retry_after_header(value: &str, now: Timestamp) -> Option<Duration> {
 /// the other. Getting past it would take the `raw_value` feature of
 /// `serde_json`, which changes how every `serde_json::Value` in a program is
 /// read, so the crate does without it.
-fn details<const NAMES: bool>(body: &[u8]) -> Option<Vec<Detail<NAMES>>> {
+fn details<const READ_FOR: u8>(body: &[u8]) -> Option<Vec<Detail<READ_FOR>>> {
     #[derive(Deserialize)]
-    struct Envelope<const NAMES: bool> {
-        error: Details<NAMES>,
+    struct Envelope<const READ_FOR: u8> {
+        error: Details<READ_FOR>,
     }
 
     #[derive(Deserialize)]
-    struct Details<const NAMES: bool> {
-        details: Option<Vec<Detail<NAMES>>>,
+    struct Details<const READ_FOR: u8> {
+        details: Option<Vec<Detail<READ_FOR>>>,
     }
 
     let Envelope { error } = serde_json::from_slice(body).ok()?;
@@ -586,23 +672,33 @@ fn details<const NAMES: bool>(body: &[u8]) -> Option<Vec<Detail<NAMES>>> {
 }
 
 /// What each `ErrorInfo` among the [`details`] of an error names. One whose
-/// reason is not a string, or stands before the type, is there without it.
-fn error_infos(body: &[u8]) -> Option<impl Iterator<Item = ErrorReason>> {
-    let infos = details::<true>(body)?
-        .into_iter()
-        .filter(|detail| detail.kind.as_deref() == Some(ERROR_INFO))
-        .map(|detail| ErrorReason {
-            domain: detail.domain,
-            reason: detail.reason,
-            message: None,
-        });
-    Some(infos)
+/// reason is not a string is there without it.
+///
+/// Before the type is known, a member of that name can be that of another
+/// detail, and then hold a number `serde_json` cannot. The names are read once
+/// more in that case, only where they stand after the type.
+fn error_infos(body: &[u8]) -> Option<Vec<ErrorReason>> {
+    fn infos<const READ_FOR: u8>(details: Vec<Detail<READ_FOR>>) -> Vec<ErrorReason> {
+        details
+            .into_iter()
+            .filter(|detail| detail.kind.as_deref() == Some(ERROR_INFO))
+            .map(|detail| ErrorReason {
+                domain: detail.domain,
+                reason: detail.reason,
+                message: None,
+            })
+            .collect()
+    }
+
+    details::<NAMES>(body)
+        .map(infos)
+        .or_else(|| details::<NAMES_AFTER_TYPE>(body).map(infos))
 }
 
 /// The `retryDelay` of the first `RetryInfo` among the details of an error,
 /// such as `"1.5s"`, if `may_keep` agrees to its text.
 fn retry_delay(body: &[u8], may_keep: impl FnOnce(&str) -> bool) -> Option<Duration> {
-    let delay = details::<false>(body)?
+    let delay = details::<WAIT>(body)?
         .into_iter()
         .find(|detail| detail.kind.as_deref() == Some(RETRY_INFO))?
         .retry_delay?;
@@ -629,27 +725,27 @@ const ERROR_INFO: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 /// One entry of the details of an error: its type and the members this crate
 /// reads, where they are strings. An entry that is not an object has none.
 ///
-/// The members are `domain` and `reason` if `NAMES`, and `retryDelay` if not.
-/// The two are read once the type says that they are those of an `ErrorInfo`.
-/// Google writes the type first.
+/// The member is `retryDelay` for the [`WAIT`], and `domain` and `reason` for
+/// the [`NAMES`], as long as the type does not say that they are not those of
+/// an `ErrorInfo`.
 #[derive(Default)]
-struct Detail<const NAMES: bool> {
+struct Detail<const READ_FOR: u8> {
     kind: Option<String>,
     retry_delay: Option<String>,
     domain: Option<String>,
     reason: Option<String>,
 }
 
-impl<'de, const NAMES: bool> Deserialize<'de> for Detail<NAMES> {
+impl<'de, const READ_FOR: u8> Deserialize<'de> for Detail<READ_FOR> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(DetailVisitor)
     }
 }
 
-struct DetailVisitor<const NAMES: bool>;
+struct DetailVisitor<const READ_FOR: u8>;
 
-impl<'de, const NAMES: bool> serde::de::Visitor<'de> for DetailVisitor<NAMES> {
-    type Value = Detail<NAMES>;
+impl<'de, const READ_FOR: u8> serde::de::Visitor<'de> for DetailVisitor<READ_FOR> {
+    type Value = Detail<READ_FOR>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("an entry of the details of an error")
@@ -658,10 +754,15 @@ impl<'de, const NAMES: bool> serde::de::Visitor<'de> for DetailVisitor<NAMES> {
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut detail = Detail::default();
         while let Some(key) = map.next_key::<String>()? {
-            let names = NAMES && detail.kind.as_deref() == Some(ERROR_INFO);
+            let names = match detail.kind.as_deref() {
+                Some(kind) => READ_FOR != WAIT && kind == ERROR_INFO,
+                None => READ_FOR == NAMES,
+            };
             match key.as_str() {
                 "@type" => detail.kind = map.next_value::<Text>()?.0,
-                "retryDelay" if !NAMES => detail.retry_delay = map.next_value::<Text>()?.0,
+                "retryDelay" if READ_FOR == WAIT => {
+                    detail.retry_delay = map.next_value::<Text>()?.0
+                }
                 "domain" if names => detail.domain = map.next_value::<Text>()?.0,
                 "reason" if names => detail.reason = map.next_value::<Text>()?.0,
                 _ => {
@@ -780,10 +881,26 @@ pub(crate) enum Secret<'a> {
         token: &'a str,
         in_json: [&'a str; 2],
     },
+    /// The purchase token in the path of an acknowledgement, and what its body
+    /// says of the user.
+    Acknowledgement {
+        purchase_token: &'a str,
+        of_the_user: &'a [BodyText<'a>],
+    },
+}
+
+/// A text in the body of a request, in the same three spellings as a refund
+/// token.
+pub(crate) struct BodyText<'a> {
+    pub(super) text: &'a str,
+    pub(super) in_json: [String; 2],
+    /// What is written in its place.
+    pub(super) stand_in: &'static str,
 }
 
 /// Blots what a request carried out of the texts of its response: the
-/// purchase token or the refund token, and the access token.
+/// purchase token or the refund token, what the body of an acknowledgement says
+/// of the user, and the access token. All of them are called tokens here.
 ///
 /// A token is replaced wherever a text spells it: as it is, or with any of
 /// its bytes percent-encoded, with hex digits in either case, also when the
@@ -801,7 +918,7 @@ pub(crate) enum Secret<'a> {
 /// [`KEPT_BYTES`], and after [`MOST_COMPARISONS`] the search is given up.
 /// What was not searched by then is left out rather than kept unsearched.
 pub(crate) struct Blotter<'a> {
-    tokens: [Token<'a>; 4],
+    tokens: Vec<Token<'a>>,
     comparisons_left: usize,
     gave_up: bool,
     /// Whether a body that is not in Google's error format is quoted. A
@@ -829,41 +946,52 @@ impl<'a> Blotter<'a> {
     }
 
     pub(crate) fn for_request(secret: Secret<'a>, access_token: &'a str) -> Self {
-        let quotes_other_formats = !matches!(
-            secret,
-            Secret::RefundToken { .. } | Secret::ExternalTransactionToken { .. }
-        );
-        // A token JSON leaves as it is has one spelling only.
-        let in_body = |token, in_json: [&'a str; 2], stand_in| {
-            if in_json[0] == token {
-                ([token, "", ""], stand_in)
-            } else {
-                ([token, in_json[0], in_json[1]], stand_in)
+        let mut tokens = Vec::new();
+        let mut add = |text: &'a str, stand_in| {
+            // An empty token is spelled nowhere.
+            if !text.is_empty() {
+                let text = text.as_bytes();
+                tokens.push(Token { text, stand_in });
             }
         };
-        // An empty token is spelled nowhere, and is not searched for.
-        let (spellings, stand_in) = match secret {
-            Secret::None => (["", "", ""], PURCHASE_TOKEN),
-            Secret::PurchaseToken(token) => ([token, "", ""], PURCHASE_TOKEN),
-            Secret::RefundToken { token, in_json } => in_body(token, in_json, REFUND_TOKEN),
+        let mut add_from_body = |token, in_json: [&'a str; 2], stand_in| {
+            add(token, stand_in);
+            // A token JSON leaves as it is has one spelling only.
+            if in_json[0] != token {
+                for spelling in in_json {
+                    add(spelling, stand_in);
+                }
+            }
+        };
+        let mut quotes_other_formats = false;
+        match secret {
+            Secret::RefundToken { token, in_json } => add_from_body(token, in_json, REFUND_TOKEN),
             Secret::ExternalTransactionToken { token, in_json } => {
-                in_body(token, in_json, EXTERNAL_TRANSACTION_TOKEN)
+                add_from_body(token, in_json, EXTERNAL_TRANSACTION_TOKEN);
             }
-        };
-        let secret = |text: &'a str| Token {
-            text: text.as_bytes(),
-            stand_in,
-        };
+            Secret::Acknowledgement {
+                purchase_token,
+                of_the_user,
+            } => {
+                for BodyText {
+                    text,
+                    in_json: [once, twice],
+                    stand_in,
+                } in of_the_user
+                {
+                    add_from_body(text, [once, twice], stand_in);
+                }
+                add(purchase_token, PURCHASE_TOKEN);
+            }
+            Secret::PurchaseToken(token) => {
+                quotes_other_formats = true;
+                add(token, PURCHASE_TOKEN);
+            }
+            Secret::None => quotes_other_formats = true,
+        }
+        add(access_token, ACCESS_TOKEN);
         Self {
-            tokens: [
-                secret(spellings[0]),
-                secret(spellings[1]),
-                secret(spellings[2]),
-                Token {
-                    text: access_token.as_bytes(),
-                    stand_in: ACCESS_TOKEN,
-                },
-            ],
+            tokens,
             comparisons_left: MOST_COMPARISONS,
             gave_up: false,
             quotes_other_formats,
@@ -936,7 +1064,8 @@ impl<'a> Blotter<'a> {
         start: usize,
     ) -> Result<Option<(usize, &'static str)>, GaveUp> {
         let mut found: Option<(usize, &'static str)> = None;
-        for token in self.tokens {
+        for at in 0..self.tokens.len() {
+            let token = self.tokens[at];
             if let Some(end) = self.spelling_end(token.text, text, start)? {
                 if found.is_none_or(|(longest, _)| end > longest) {
                     found = Some((end, token.stand_in));
@@ -954,9 +1083,6 @@ impl<'a> Blotter<'a> {
         text: &[u8],
         start: usize,
     ) -> Result<Option<usize>, GaveUp> {
-        if token.is_empty() {
-            return Ok(None);
-        }
         // The places the next byte of the token may start at. There are
         // several where the text reads in more than one way, as `%2541` does:
         // a `%` that was encoded and then `41`, or an `A` encoded twice.
@@ -1223,6 +1349,31 @@ mod tests {
 
             assert_eq!(error.retry_after, Some(Duration::from_secs(3)), "{other}");
             assert_eq!(error.reason(), Some("RATE_LIMIT_EXCEEDED"), "{other}");
+        }
+    }
+
+    #[test]
+    fn reads_what_an_error_info_names_wherever_its_type_stands() {
+        for info in [
+            r#"{"reason":"RATE_LIMIT_EXCEEDED","domain":"googleapis.com","@type":"type.googleapis.com/google.rpc.ErrorInfo"}"#,
+            r#"{"domain":"googleapis.com","@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}"#,
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":403,"status":"PERMISSION_DENIED","details":[
+                    {{"reason":"OF_ANOTHER_TYPE","@type":"type.googleapis.com/google.rpc.Help"}},
+                    {info}
+                ]}}}}"#
+            );
+
+            let mut error = error_of(&body, None, "PURCH4SE");
+            error.status = 403;
+
+            assert_eq!(error.reasons.len(), 1, "{info}");
+            assert_eq!(error.reason(), Some("RATE_LIMIT_EXCEEDED"), "{info}");
+            let domain = error.reasons[0].domain.as_deref();
+            assert_eq!(domain, Some("googleapis.com"), "{info}");
+            assert!(error.is_retryable(), "{info}");
+            assert!(!error.is_permission_denied(), "{info}");
         }
     }
 

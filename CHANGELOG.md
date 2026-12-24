@@ -41,6 +41,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `is_retryable`, and `fetch_retries` tries the fetch again. It is not
   `is_permission_denied` any more, which it was if Google named it
   `PERMISSION_DENIED`.
+- The client reads the reason and the domain of an `ErrorInfo` also where they
+  stand before its type. Without them, a quota that ran out could count as
+  `is_permission_denied`.
+- The error of a request whose HTTP/2 connection the server closed does not
+  repeat the text the server sent along. It could quote the path of a request,
+  and with it a purchase token. The error says why the connection was closed.
+- The errors of `Subscriptions::acknowledge_with` do not repeat the account ID,
+  the profile ID and the developer payload. Those of `Orders::review_refund`
+  have no message and no domain if the request lists usage events, and of the
+  status names and the reasons only those that this crate knows.
+- A request fails with an error, and does not panic any more, if the token server
+  answers with a lifetime that the clock cannot count, or if Google refuses it
+  while the clock of the system is set beyond the year 9999. Nor does
+  `application_default_credentials` panic on such a lifetime.
 
 ## [0.3.1] - 2026-12-24
 
