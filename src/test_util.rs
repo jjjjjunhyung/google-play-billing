@@ -44,6 +44,19 @@
 //! assert_eq!(play.called(), ["androidpublisher.purchases.subscriptionsv2.get"; 2]);
 //! # }
 //! ```
+//!
+//! Make up purchase tokens that are not part of a word, such as `made-up-token`.
+//! The client blots the token of a request out of its errors wherever it stands.
+//! With the token `a`, the reason `invalid` is no longer one the crate knows, and
+//! [`is_invalid_purchase_token`](crate::client::ApiError::is_invalid_purchase_token)
+//! is false.
+//!
+//! For the tests of an endpoint that takes the pushes of Pub/Sub, [`push_body`]
+//! makes the body of a push. With the `push-auth` feature, `PushSigner` signs the
+//! token that comes with it.
+
+#[cfg(feature = "push-auth")]
+mod push_signer;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -71,6 +84,9 @@ use crate::rtdn::{
     OneTimeProductNotificationType, SubscriptionNotification, SubscriptionNotificationType,
     VoidedProductType, VoidedPurchaseNotification, VoidedRefundType,
 };
+
+#[cfg(feature = "push-auth")]
+pub use push_signer::PushSigner;
 
 /// The order ID of the purchases made here.
 const ORDER_ID: &str = "GPA.1234-5678-9012-34567";
@@ -256,6 +272,9 @@ impl Answer {
     /// An error in Google's format, by its status and its reason: `400` and
     /// `invalid` for a purchase token that is none, for example. [What Google
     /// Play answers](crate::client#what-google-play-answers) lists more.
+    ///
+    /// It names no status, such as `PERMISSION_DENIED`, as some errors of Google
+    /// do. For one of those, give the body to [`new`](Self::new).
     ///
     /// # Panics
     ///

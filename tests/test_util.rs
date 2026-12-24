@@ -189,3 +189,45 @@ async fn a_client_of_your_own_settings_takes_an_answer_for_each_try() {
     assert!(purchase.is_purchased());
     assert_eq!(play.called().len(), 3);
 }
+
+#[cfg(feature = "push-auth")]
+#[tokio::test]
+async fn signs_pushes_for_a_verifier_that_has_its_key() {
+    use google_play_billing::rtdn::{PushAuthError, PushVerifier};
+    use google_play_billing::test_util::PushSigner;
+
+    const AUDIENCE: &str = "https://example.com/rtdn";
+    const SERVICE_ACCOUNT: &str = "rtdn-push@my-project.iam.gserviceaccount.com";
+
+    let signer = PushSigner::new();
+    let authorization = signer.authorization(AUDIENCE, SERVICE_ACCOUNT);
+    let verifier = PushVerifier::with_transport(signer.clone())
+        .audience(AUDIENCE)
+        .service_account(SERVICE_ACCOUNT)
+        .build()
+        .unwrap();
+    let token = verifier.verify(&authorization).await.unwrap();
+    let valid_for = token.expires_at.duration_since(token.issued_at);
+    assert_eq!(valid_for.as_secs(), 3600);
+
+    let another = signer.authorization("https://example.com/other", SERVICE_ACCOUNT);
+    let checked = verifier.verify(&another).await;
+    assert!(matches!(checked, Err(PushAuthError::WrongAudience)));
+    let another = signer.authorization(AUDIENCE, "other@example.com");
+    let checked = verifier.verify(&another).await;
+    assert!(matches!(checked, Err(PushAuthError::WrongServiceAccount)));
+    let another = PushSigner::new().authorization(AUDIENCE, SERVICE_ACCOUNT);
+    let checked = verifier.verify(&another).await;
+    assert!(matches!(checked, Err(PushAuthError::InvalidSignature)));
+
+    // Google's keys cannot be fetched.
+    let play = FakeGooglePlay::new();
+    play.will_answer(Answer::error(503, "backendError"));
+    let verifier = PushVerifier::with_transport(play)
+        .audience(AUDIENCE)
+        .service_account(SERVICE_ACCOUNT)
+        .build()
+        .unwrap();
+    let error = verifier.verify(&authorization).await.unwrap_err();
+    assert!(!error.is_rejection());
+}
