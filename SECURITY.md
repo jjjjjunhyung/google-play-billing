@@ -19,5 +19,6 @@ Reports that matter most here:
 
 ## Supported versions
 
-A fix comes out in a new release, and the advisory names the versions it
-affects.
+A fix comes out in a new release of the latest minor version, which is 0.3, and
+the advisory names the versions it affects. For 0.2 and 0.1 there are no fixes:
+move to 0.3. The [changelog](CHANGELOG.md) says what changed.
