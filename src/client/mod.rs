@@ -109,9 +109,12 @@
 //! cancellation or a refund, is done once Google Play answers with a success
 //! status, and the client reports it as done even if the rest of that answer
 //! does not arrive, also when the time limit runs out while it is on its
-//! way. A request that fails without an answer, as one that times out does,
-//! may have been carried out all the same: fetch the purchase or the order
-//! to find out.
+//! way. Not so [`Subscriptions::defer`] and
+//! [`Subscriptions::schedule_plan_transition`]: their answer says what was
+//! changed, and without it they fail, although the change was made. A request
+//! that fails without an answer, as one that times out does, may have been
+//! carried out all the same. In both cases, fetch the purchase or the order to
+//! find out.
 //!
 //! So sending a change again is up to you. Google Play has not carried out a
 //! request that [`Error::is_connect`] says was not sent, nor one that it turned

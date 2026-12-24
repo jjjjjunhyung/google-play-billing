@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time limit. Pushes that need a fetch fail at once until then.
 - The documentation of `rtdn` and the `push_endpoint` example say how to answer
   a push before Pub/Sub sends it again.
+- The documentation of `purchases` says how to give a one-time product and take it
+  back once for each refund, what to do with a purchase you refuse, and how to
+  keep both kinds of purchase in SQL tables.
+- The examples act on a voided purchase by fetching it, and no longer by the
+  notification alone. They give as many of a product as `refundable_quantity` says
+  are left.
+- The `reconcile_orders` example prints all voided purchases, also those without
+  an order ID and those of orders it was not given.
 
 ### Fixed
 

@@ -64,7 +64,9 @@
 //! notification twice change nothing: store the state of a subscription as
 //! you fetched it, and give a one-time product once for each purchase token.
 //! A message can come more than once, and a forged notification can name a
-//! real purchase.
+//! real purchase. If you keep the
+//! [`message_id`](PubsubMessage::message_id) of each message that is done with,
+//! you can answer one that comes again without asking Google Play.
 //!
 #![cfg_attr(feature = "client", doc = "```no_run")]
 #![cfg_attr(not(feature = "client"), doc = "```ignore")]
@@ -99,16 +101,22 @@
 //!         Notification::OneTimeProduct(change) => {
 //!             let purchase = app.products().get(&change.purchase_token).await?;
 //!             if purchase.is_purchased() {
-//!                 // Give the product for this purchase token, unless you
-//!                 // already have. Then, if it can be bought again, consume it
-//!                 // if `purchase.needs_consumption(..)`. If not, acknowledge
-//!                 // the purchase if `purchase.needs_acknowledgement()`.
+//!                 // Give the product for this purchase token. If you already
+//!                 // have, take back as many as were refunded since, if any.
+//!                 // Then, if it can be bought again, consume it if
+//!                 // `purchase.needs_consumption(..)`. If not, acknowledge the
+//!                 // purchase if `purchase.needs_acknowledgement()`.
+//!             } else {
+//!                 // If it was cancelled, take back what you gave for this
+//!                 // purchase token, if anything, unless you refunded it
+//!                 // yourself and let the user keep it.
 //!             }
 //!         }
 //!         Notification::VoidedPurchase(voided) => {
-//!             // Refunded or charged back. Take back what the order
-//!             // `voided.order_id` gave the user, once. After a partial refund,
-//!             // `refundable_quantity` of the purchase says how many are left.
+//!             // Refunded or charged back, as a whole or in part, and not for
+//!             // the user to keep. Fetch the purchase by
+//!             // `voided.purchase_token`, a subscription or a one-time product
+//!             // as `voided.product_type` says, and go by it as above.
 //!         }
 //!         Notification::PendingRefundReview(review) => {
 //!             // The user disputes a charge. Google Play waits 24 hours for
@@ -124,10 +132,11 @@
 //! /// for the purchase token before: the product ID and the expiry time of each
 //! /// of `purchase.items_granting_access()`. Once it has ended there are none.
 //! async fn store_subscription(purchase_token: &str, purchase: &SubscriptionPurchaseV2) -> Result<(), Error> {
-//!     // Find the user through `purchase.account_identifiers()`, or through your
-//!     // own record of `purchase.earlier_purchase_token()`. For a resubscription
-//!     // made in the Play Store both come from the expired purchase, which Google
-//!     // Play drops once the new purchase is acknowledged.
+//!     // Find the user through your own record of `purchase_token`. If there is
+//!     // none yet, go by `purchase.account_identifiers()`, or by your record of
+//!     // `purchase.earlier_purchase_token()`. For a resubscription made in the
+//!     // Play Store both come from the expired purchase, which Google Play drops
+//!     // once the new purchase is acknowledged.
 //!     //
 //!     // Stop granting access by `purchase.replaced_purchase_token()`, if there
 //!     // is one: this purchase took its place.
@@ -135,8 +144,14 @@
 //! }
 //! ```
 //!
-//! [Storing a subscription](crate::purchases#storing-a-subscription) says more
-//! about that.
+//! [Storing a subscription](crate::purchases#storing-a-subscription) and
+//! [Giving a one-time product](crate::purchases#giving-a-one-time-product) say more
+//! about that, and [A store in SQL](crate::purchases#a-store-in-sql) has tables for
+//! both.
+//!
+//! If your app sells products of another app of yours by cross-sell, their
+//! notifications have the package name of that other app, and so must the requests
+//! about them.
 //!
 //! [authentication]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 //!
@@ -169,11 +184,12 @@
 //!
 //! Google Play can send the notifications of the purchases that license
 //! testers make with test payment methods to a test topic of the app's own.
-//! Once a test topic is set, every notification on either topic carries the
-//! attribute `is_test_purchase`: a push hands it over in
+//! Once a test topic is set, every notification about a purchase, on either
+//! topic, carries the attribute `is_test_purchase`: a push hands it over in
 //! [`PubsubMessage::attributes`], and a pull subscriber finds it among the
-//! attributes of the messages it pulls. The purchase tells as well: a test
-//! purchase has
+//! attributes of the messages it pulls. The [`TestNotification`] that the Play
+//! Console sends does not have it, so take messages without it too. The purchase
+//! tells as well: a test purchase has
 //! [`test_purchase`](crate::purchases::SubscriptionPurchaseV2::test_purchase)
 //! or
 //! [`test_purchase_context`](crate::purchases::ProductPurchaseV2::test_purchase_context)

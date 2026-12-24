@@ -105,9 +105,9 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
   account if the app attached its ID.
 - **A token Google Play has no purchase for is an error.**
   [`is_invalid_purchase_token`] tells it from an error that may pass.
-- **Give a product once** for each purchase token, and as many of it as the
-  `quantity` of its line item says. A consumed purchase still reads as
-  purchased, so record the token with what you gave.
+- **Give a product once** for each purchase token, and as many of it as its line
+  item says: `refundable_quantity`, or else `quantity`. A consumed purchase still
+  reads as purchased, so record the token with what you gave.
 - **Then consume or acknowledge the purchase** within three days, or Google
   Play refunds it. For a prepaid plan shorter than a week, the limit is half its
   duration.
@@ -116,6 +116,8 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
   of them.
 - **Once an expiry time you stored is past, fetch the subscription again** before
   you turn the user away: it may have renewed.
+- **Refund a purchase you refuse**, instead of leaving that to Google Play, but
+  not one that is another user's: see [Refusing a purchase].
 - **A test purchase costs nothing.** It has a `test_purchase_context`, or a
   `test_purchase` if it is a subscription.
 
@@ -145,15 +147,20 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
         Notification::OneTimeProduct(change) => {
             let purchase = app.products().get(&change.purchase_token).await?;
             if purchase.is_purchased() {
-                // Give the product for this purchase token, unless you already
-                // have. Then, if it can be bought again, consume it if it
-                // `needs_consumption(..)`. If not, acknowledge the purchase if
-                // it `needs_acknowledgement()`.
+                // Give the product for this purchase token. If you already have,
+                // take back as many as were refunded since, if any. Then, if it
+                // can be bought again, consume it if it `needs_consumption(..)`.
+                // If not, acknowledge the purchase if it
+                // `needs_acknowledgement()`.
+            } else {
+                // If it was cancelled, take back what you gave for this purchase
+                // token, unless you refunded it and let the user keep it.
             }
         }
         Notification::VoidedPurchase(voided) => {
-            // Refunded or charged back: take back what the order
-            // `voided.order_id` gave the user, or the part of it refunded.
+            // Refunded or charged back, as a whole or in part, and not for the
+            // user to keep. Fetch the purchase by `voided.purchase_token`, and go
+            // by it as above.
         }
         Notification::PendingRefundReview(review) => {
             // The user disputes a charge. Google Play waits 24 hours for what
@@ -210,7 +217,9 @@ next:
 
 - [Failures and retries](https://docs.rs/google-play-billing/latest/google_play_billing/client/index.html#failures)
 - [Credentials and permissions](https://docs.rs/google-play-billing/latest/google_play_billing/client/index.html#credentials)
-- [Storing a subscription](https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#storing-a-subscription)
+- [Storing a subscription](https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#storing-a-subscription),
+  [giving a one-time product](https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#giving-a-one-time-product)
+  and [tables for both](https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#a-store-in-sql)
 - [Refund reviews](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Orders.html#method.review_refund)
 - [External transactions](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ExternalTransactions.html)
 - [Testing your code](https://docs.rs/google-play-billing/latest/google_play_billing/test_util/index.html), with a stand-in for
@@ -260,6 +269,7 @@ Google Play is a trademark of Google LLC.
 [authentication for the push subscription]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 [feature flags]: https://docs.rs/google-play-billing/latest/google_play_billing/index.html#features
 [`is_invalid_purchase_token`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ApiError.html#method.is_invalid_purchase_token
+[Refusing a purchase]: https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#refusing-a-purchase
 [`PushVerifier`]: https://docs.rs/google-play-billing/latest/google_play_billing/rtdn/struct.PushVerifier.html
 [`subscriptions().cancel`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Subscriptions.html#method.cancel
 [`subscriptions().revoke`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Subscriptions.html#method.revoke

@@ -43,8 +43,10 @@ pub type TransportFuture<'a> =
 /// The client reads the head and the body apart, so that a body that breaks
 /// off does not take the status with it. A method that changes something,
 /// such as a refund, is done once Google Play answers with a success status,
-/// whatever becomes of the body. A body that is there at once goes back as
-/// [`ResponseBody::from`] a `Vec<u8>`.
+/// whatever becomes of the body. Only [`defer`](super::Subscriptions::defer) and
+/// [`schedule_plan_transition`](super::Subscriptions::schedule_plan_transition)
+/// fail without it, as it is what they return. A body that is there at once goes
+/// back as [`ResponseBody::from`] a `Vec<u8>`.
 ///
 /// # What a transport must not do
 ///

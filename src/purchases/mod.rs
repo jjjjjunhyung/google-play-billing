@@ -50,16 +50,177 @@
 //!   trying to charge for the renewal.
 //! - Fetch and store one at a time for each purchase token. Of two answers that
 //!   come at the same moment, the older one could be stored last.
-//! - Find the user by the
+//! - Find the user by the purchase token, if you have stored it before. For a
+//!   new one, go by the
 //!   [account identifiers](SubscriptionPurchaseV2::account_identifiers) of the
 //!   purchase, or by an
 //!   [earlier purchase](SubscriptionPurchaseV2::earlier_purchase_token) in your
-//!   records. Take away what a purchase gave that this one has
-//!   [replaced](SubscriptionPurchaseV2::replaced_purchase_token).
+//!   records. A resubscription made in the Play Store can lose both when it is
+//!   acknowledged, and then only your own record says whose it is.
+//! - Take away what a purchase gave that this one has
+//!   [replaced](SubscriptionPurchaseV2::replaced_purchase_token), and record that
+//!   it was replaced: an older answer about it may still be on its way to your
+//!   store.
 //! - Only once all that is stored, acknowledge the purchase if it
 //!   [needs it](SubscriptionPurchaseV2::needs_acknowledgement), with the ID of a
 //!   product it gives. If it needs it but gives the user nothing, do not:
-//!   Google Play refunds a new purchase that stays unacknowledged.
+//!   Google Play refunds a new purchase that stays unacknowledged. With a top-up
+//!   of a prepaid plan, it takes back what was left of the plan as well.
+//!
+//! # Giving a one-time product
+//!
+//! Store under the purchase token how many of each product the user has from the
+//! purchase, and compare it with how many are left each time you fetch the
+//! purchase:
+//!
+//! ```
+//! use google_play_billing::purchases::{ProductLineItem, ProductPurchaseV2, PurchaseState};
+//!
+//! /// How many of `item` the purchase leaves the user. `None` says to change
+//! /// nothing, as while the payment is pending.
+//! fn left(purchase: &ProductPurchaseV2, item: &ProductLineItem) -> Option<i32> {
+//!     match purchase.purchase_state() {
+//!         PurchaseState::Purchased => {
+//!             let offer = item.product_offer_details.as_ref();
+//!             // A refund of some of them leaves fewer than were bought.
+//!             let left = offer.and_then(|offer| offer.refundable_quantity.or(offer.quantity));
+//!             Some(left.unwrap_or(1))
+//!         }
+//!         PurchaseState::Cancelled => Some(0),
+//!         _ => None,
+//!     }
+//! }
+//!
+//! # fn main() -> Result<(), serde_json::Error> {
+//! // Five were bought, and two of them refunded.
+//! let purchase: ProductPurchaseV2 = serde_json::from_str(
+//!     r#"{
+//!         "purchaseStateContext": { "purchaseState": "PURCHASED" },
+//!         "productLineItem": [{
+//!             "productId": "coins",
+//!             "productOfferDetails": { "quantity": 5, "refundableQuantity": 3 }
+//!         }]
+//!     }"#,
+//! )?;
+//! assert_eq!(left(&purchase, &purchase.product_line_item[0]), Some(3));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! - Nothing is stored yet: give as many as are left, if any, and store how many.
+//! - Fewer are left than you stored: take the difference back, and store what is
+//!   left. One refund can show in a notification that the purchase was cancelled,
+//!   in another that it was voided, and on the list of voided purchases. This way
+//!   it counts once.
+//! - Never give more than you stored, also when it is 0.
+//! - `Orders::refund` of the client lets the user keep what was bought, and yet
+//!   the purchase reads as cancelled from then on. Record such a refund before you
+//!   make it. As long as the purchase reads as purchased, go on as above. Once it
+//!   reads as cancelled, take back what is left only if it was voided as a whole, as
+//!   a notification of a [full refund](crate::rtdn::VoidedRefundType::FullRefund) or
+//!   a [`VoidedPurchase`] without a `voided_quantity` says, or if its order was
+//!   refunded for a [chargeback](crate::orders::RefundReason::Chargeback). That can
+//!   happen when your own refund has failed. A refund that lets the user keep the
+//!   product voids nothing.
+//! - A rental has [`rent_offer_details`](ProductOfferDetails::rent_offer_details),
+//!   and gives the product for a time only.
+//! - Only once all that is stored, consume a product that the user can buy again if
+//!   it [needs it](ProductPurchaseV2::needs_consumption). Acknowledge any other
+//!   purchase if it [needs that](ProductPurchaseV2::needs_acknowledgement).
+//!
+//! # Refusing a purchase
+//!
+//! A purchase that is paid for can fail your own checks, such as one by an account
+//! that you have banned. Then do not give what was bought, and do not acknowledge
+//! or consume it. Google's guide says to refund it at once, rather than wait until
+//! Google Play does for want of an acknowledgement: a one-time product with
+//! `Orders::refund_and_revoke` of the client, and a subscription with
+//! `Subscriptions::revoke` and [`RevocationContext::full_refund`].
+//!
+//! - If the purchase is another user's, turn down the request that sent its token
+//!   and nothing more. A refund would take the purchase from the user who made it.
+//!   Whose it is, your record of the token says. If you have none yet, go by the
+//!   account ID of the purchase, if your app sets one
+//!   ([one-time product](ProductPurchaseV2::obfuscated_external_account_id),
+//!   [subscription](SubscriptionPurchaseV2::account_identifiers)), or by your
+//!   record of an [earlier purchase](SubscriptionPurchaseV2::earlier_purchase_token).
+//! - A one-time product without an order ID, as one that came with a promo code or
+//!   as a Play Games reward, cannot be refunded. Google Play takes it back once it
+//!   has been unacknowledged for three days.
+//!
+//! # A store in SQL
+//!
+//! These tables, for PostgreSQL, hold what the sections above ask for:
+//!
+//! ```sql
+//! CREATE TABLE purchase (
+//!     purchase_token text PRIMARY KEY,
+//!     user_id        bigint,
+//!     -- Goes up with each change.
+//!     version        integer NOT NULL,
+//!     -- Another purchase took its place.
+//!     replaced       boolean NOT NULL DEFAULT false,
+//!     -- You refund it and let the user keep what it gave, unless it is voided.
+//!     kept           boolean NOT NULL DEFAULT false,
+//!     -- You are still to acknowledge or consume it.
+//!     unsettled      boolean NOT NULL DEFAULT false
+//! );
+//! CREATE TABLE purchase_item (
+//!     purchase_token text REFERENCES purchase,
+//!     product_id     text,
+//!     -- For a subscription.
+//!     expiry_time    timestamptz,
+//!     -- For a one-time product: how many the user has.
+//!     quantity       integer,
+//!     PRIMARY KEY (purchase_token, product_id)
+//! );
+//! ```
+//!
+//! Before you fetch a purchase, read what you have of it. No row counts as version
+//! 0:
+//!
+//! ```sql
+//! SELECT version, user_id, replaced, kept FROM purchase WHERE purchase_token = $1;
+//! ```
+//!
+//! Begin the transaction once the answer is there, so that it does not wait for
+//! Google Play. `$2` is the version you read, `$3` the user, and `$4` whether you
+//! are to acknowledge or consume the purchase. For a subscription:
+//!
+//! ```sql
+//! BEGIN;
+//! INSERT INTO purchase (purchase_token, version) VALUES ($1, 0) ON CONFLICT DO NOTHING;
+//! UPDATE purchase SET version = version + 1, user_id = $3, unsettled = $4
+//!     WHERE purchase_token = $1 AND version = $2;
+//! -- If that changed no row, the purchase was stored while you fetched it, and your
+//! -- answer may be the older one. Roll back, and start again from the first query.
+//!
+//! DELETE FROM purchase_item WHERE purchase_token = $1;
+//! -- For each item that gives access, unless the purchase was replaced:
+//! INSERT INTO purchase_item (purchase_token, product_id, expiry_time) VALUES ($1, $5, $6);
+//!
+//! -- If this purchase has replaced `$7`:
+//! INSERT INTO purchase (purchase_token, version, user_id, replaced) VALUES ($7, 1, $3, true)
+//!     ON CONFLICT (purchase_token)
+//!     DO UPDATE SET version = purchase.version + 1, replaced = true;
+//! DELETE FROM purchase_item WHERE purchase_token = $7;
+//! COMMIT;
+//! ```
+//!
+//! - For a one-time product, compare `quantity` with what is left in place of the
+//!   `DELETE` and what follows it, and change in the same transaction what the user
+//!   has, such as a number of coins. Keep the row when nothing is left, so that the
+//!   product is not given again.
+//! - Acknowledge or consume the purchase after the `COMMIT`, and then set
+//!   `unsettled` to false. A server can stop before it gets there, and no
+//!   notification comes again for that. So look for rows that are `unsettled` from
+//!   time to time, and handle each as if there had been a notification. Set
+//!   `unsettled` to false without a request only if the purchase needs none any
+//!   more. For a product that can be bought again,
+//!   [`needs_consumption`](ProductPurchaseV2::needs_consumption) says so: the
+//!   purchase can be acknowledged and the product still unconsumed.
+//! - Raise `version` with every other change of a row too, such as when you set
+//!   `kept`.
 //!
 //! # Absent fields
 //!
