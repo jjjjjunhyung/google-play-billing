@@ -23,8 +23,10 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::routing::post;
-use google_play_billing::client::{Client, Error};
-use google_play_billing::rtdn::{DeveloperNotification, Notification, PushEnvelope, PushVerifier};
+use google_play_billing::client::{App, Client, Error};
+use google_play_billing::rtdn::{
+    DeveloperNotification, Notification, PushEnvelope, PushVerifier, VoidedProductType,
+};
 
 /// The largest body read. A notification takes well under a kilobyte.
 const LARGEST_BODY: usize = 64 * 1024;
@@ -35,7 +37,7 @@ const LONGEST_PUSH: Duration = Duration::from_secs(8);
 
 /// What the requests share. Both are cheap to clone.
 #[derive(Clone)]
-struct App {
+struct Shared {
     verifier: PushVerifier,
     client: Client,
 }
@@ -54,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let app = Router::new()
         .route("/rtdn", post(push))
-        .with_state(App { verifier, client });
+        .with_state(Shared { verifier, client });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
     axum::serve(listener, app).await?;
     Ok(())
@@ -65,20 +67,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// All of it only reads, so the time limit can cut it off anywhere. Keep what
 /// changes something, such as an acknowledgement, out of the limit.
-async fn push(State(app): State<App>, request: Request) -> StatusCode {
-    tokio::time::timeout(LONGEST_PUSH, answer(&app, request))
+async fn push(State(shared): State<Shared>, request: Request) -> StatusCode {
+    tokio::time::timeout(LONGEST_PUSH, answer(&shared, request))
         .await
         .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-async fn answer(app: &App, request: Request) -> StatusCode {
+async fn answer(shared: &Shared, request: Request) -> StatusCode {
     let (head, body) = request.into_parts();
     let authorization = head
         .headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    match app.verifier.verify(authorization).await {
+    match shared.verifier.verify(authorization).await {
         Ok(_) => {}
         Err(error) if error.is_rejection() => return StatusCode::UNAUTHORIZED,
         // Google's public keys could not be fetched.
@@ -102,7 +104,7 @@ async fn answer(app: &App, request: Request) -> StatusCode {
         return StatusCode::NO_CONTENT;
     }
 
-    match handle(&app.client, &notification).await {
+    match handle(&shared.client, &notification).await {
         Ok(()) => StatusCode::NO_CONTENT,
         // A failure may pass, such as a time limit that ran out or a service
         // account without the permission.
@@ -123,38 +125,19 @@ async fn answer(app: &App, request: Request) -> StatusCode {
 async fn handle(client: &Client, notification: &DeveloperNotification) -> Result<(), Error> {
     let app = client.app(&notification.package_name);
     match &notification.payload {
-        Notification::Subscription(change) => {
-            let fetched = app.subscriptions().get(&change.purchase_token).await;
-            let Some(purchase) = found(fetched)? else {
-                return Ok(());
-            };
-            // What a backend stores, in place of what it stored before. Once
-            // the subscription has ended there are none.
-            for item in purchase.items_granting_access() {
-                if let (Some(product_id), Some(expiry)) = (&item.product_id, item.expiry_time) {
-                    println!("subscription: gives {product_id} until {expiry}");
-                }
-            }
-            println!(
-                "subscription: {}, needs acknowledgement {}",
-                purchase.subscription_state,
-                purchase.needs_acknowledgement(),
-            );
-        }
-        Notification::OneTimeProduct(change) => {
-            let fetched = app.products().get(&change.purchase_token).await;
-            let Some(purchase) = found(fetched)? else {
-                return Ok(());
-            };
-            println!(
-                "one-time product: purchased {}, needs acknowledgement {}",
-                purchase.is_purchased(),
-                purchase.needs_acknowledgement(),
-            );
-        }
-        // A backend takes back what the order gave the user.
+        Notification::Subscription(change) => subscription(app, &change.purchase_token).await?,
+        Notification::OneTimeProduct(change) => product(app, &change.purchase_token).await?,
+        // Refunded or charged back, and not for the user to keep. The purchase
+        // says what is left.
         Notification::VoidedPurchase(voided) => {
             println!("voided: {} {}", voided.product_type, voided.refund_type);
+            match voided.product_type {
+                VoidedProductType::Subscription => {
+                    subscription(app, &voided.purchase_token).await?;
+                }
+                VoidedProductType::OneTime => product(app, &voided.purchase_token).await?,
+                _ => {}
+            }
         }
         // A backend answers with `orders().review_refund(..)`.
         Notification::PendingRefundReview(review) => {
@@ -163,6 +146,55 @@ async fn handle(client: &Client, notification: &DeveloperNotification) -> Result
         Notification::Test(_) => println!("Pub/Sub is wired up"),
         _ => {}
     }
+    Ok(())
+}
+
+async fn subscription(app: App<'_>, purchase_token: &str) -> Result<(), Error> {
+    let fetched = app.subscriptions().get(purchase_token).await;
+    let Some(purchase) = found(fetched)? else {
+        return Ok(());
+    };
+    // What a backend stores, in place of what it stored before. Once the
+    // subscription has ended there are none.
+    for item in purchase.items_granting_access() {
+        if let (Some(product_id), Some(expiry)) = (&item.product_id, item.expiry_time) {
+            println!("subscription: gives {product_id} until {expiry}");
+        }
+    }
+    println!(
+        "subscription: {}, needs acknowledgement {}",
+        purchase.subscription_state,
+        purchase.needs_acknowledgement(),
+    );
+    Ok(())
+}
+
+async fn product(app: App<'_>, purchase_token: &str) -> Result<(), Error> {
+    let fetched = app.products().get(purchase_token).await;
+    let Some(purchase) = found(fetched)? else {
+        return Ok(());
+    };
+    // What a backend gives, once, or takes back down to, if some were refunded
+    // since. A cancelled purchase leaves nothing, unless the backend refunded it
+    // and let the user keep the product.
+    if purchase.is_purchased() {
+        for item in &purchase.product_line_item {
+            let Some(product_id) = &item.product_id else {
+                continue;
+            };
+            let offer = item.product_offer_details.as_ref();
+            let left = offer.and_then(|offer| offer.refundable_quantity.or(offer.quantity));
+            println!(
+                "one-time product: leaves {} of {product_id}",
+                left.unwrap_or(1)
+            );
+        }
+    }
+    println!(
+        "one-time product: {}, needs acknowledgement {}",
+        purchase.purchase_state(),
+        purchase.needs_acknowledgement(),
+    );
     Ok(())
 }
 
