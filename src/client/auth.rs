@@ -699,14 +699,6 @@ mod gcp {
 
             assert_eq!(describe(&error), "failed to parse PKCS#8 RSA key pair");
         }
-
-        #[test]
-        fn describe_keeps_the_causes_of_a_failed_request() {
-            let cause: Box<dyn std::error::Error + Send + Sync> = "connection refused".into();
-            let error = gcp_auth::Error::Other("HTTP request failed", cause);
-
-            assert_eq!(describe(&error), "HTTP request failed: connection refused");
-        }
     }
 }
 

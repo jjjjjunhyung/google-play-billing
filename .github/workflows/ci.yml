@@ -67,6 +67,23 @@ jobs:
       # The stand-in for Google Play, which needs no more than the client.
       - run: cargo test --no-default-features --features test-util
 
+  test-elsewhere:
+    name: test on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The connections, the clock and the crypto differ from those of Linux.
+      - run: cargo test --all-features
+
   wasm:
     name: parsing half on wasm32-unknown-unknown
     runs-on: ubuntu-latest
@@ -158,6 +175,11 @@ jobs:
           release-type: minor
           feature-group: only-explicit-features
           features: push-auth
+      - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
+        with:
+          release-type: minor
+          feature-group: only-explicit-features
+          features: test-util
 
   minimal-versions:
     name: minimum dependency versions

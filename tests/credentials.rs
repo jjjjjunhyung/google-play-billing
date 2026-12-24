@@ -157,6 +157,28 @@ async fn a_token_that_lasts_longer_than_the_clock_counts_is_an_error() {
 }
 
 #[tokio::test]
+async fn says_why_the_token_server_could_not_be_reached() {
+    // Nothing can listen on the port 0.
+    let client = Client::builder()
+        .service_account_json(&key("http://127.0.0.1:0/token"))
+        .unwrap()
+        .base_url("http://127.0.0.1:0")
+        .build()
+        .unwrap();
+
+    let error = fetch(&client).await.unwrap_err();
+
+    let Error::Auth(cause) = error else {
+        panic!("{error:?}");
+    };
+    // The causes, down to that of the system, are there only for as long as
+    // `gcp_auth` words it this way.
+    let cause = cause.to_string();
+    assert!(cause.starts_with("HTTP request failed: "), "{cause}");
+    assert!(cause.contains("(os error "), "{cause}");
+}
+
+#[tokio::test]
 async fn requests_at_the_same_time_share_one_new_token() {
     let server = google("token-2", not_a_token()).await;
     let client = client(&server);
