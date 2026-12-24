@@ -1883,6 +1883,151 @@ async fn tells_the_token_source_which_token_google_refused() {
     }
 }
 
+/// Answers with `statuses` in turn, and with the last of them from then on.
+fn answering_in_turn(statuses: &'static [u16]) -> Arc<Fake> {
+    let answered = AtomicUsize::new(0);
+    Fake::answering(move || {
+        let index = answered.fetch_add(1, Ordering::SeqCst);
+        let status = statuses[index.min(statuses.len() - 1)];
+        Ok(response(status, if status == 200 { "{}" } else { "" }))
+    })
+}
+
+/// The access tokens the requests carried.
+fn tokens_sent(fake: &Fake) -> Vec<String> {
+    let requests = fake.requests();
+    let tokens = requests.iter().map(|request| {
+        let header = request.headers()["authorization"].to_str().unwrap();
+        header.strip_prefix("Bearer ").unwrap().to_owned()
+    });
+    tokens.collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_fetch_again_with_another_token_once_google_refused_the_first() {
+    /// The statuses of the answers, the retries, the tokens sent and the status
+    /// the call fails with.
+    type Case = (&'static [u16], u32, &'static [&'static str], Option<u16>);
+    let cases: [Case; 7] = [
+        (&[401, 200], 1, &["token-1", "token-2"], None),
+        // Without being told to retry.
+        (&[401, 200], 0, &["token-1"], Some(401)),
+        // Once for each call.
+        (&[401], 3, &["token-1", "token-2"], Some(401)),
+        // As one of the retries there are.
+        (&[503, 401, 200], 1, &["token-1", "token-1"], Some(401)),
+        (&[401, 503], 1, &["token-1", "token-2"], Some(503)),
+        (
+            &[401, 503, 200],
+            2,
+            &["token-1", "token-2", "token-2"],
+            None,
+        ),
+        (
+            &[503, 401, 200],
+            2,
+            &["token-1", "token-1", "token-2"],
+            None,
+        ),
+    ];
+    for (statuses, times, tokens, error) in cases {
+        let fake = answering_in_turn(statuses);
+        let client = Client::with_transport(Shared(Arc::clone(&fake)))
+            .token_source(Renewable::default())
+            .fetch_retries(times)
+            .build()
+            .unwrap();
+        let started = tokio::time::Instant::now();
+
+        let fetched = client.app(PACKAGE).subscriptions().get("TOKEN").await;
+
+        let failed = fetched.err().map(|error| match error {
+            Error::Api(error) => error.status,
+            other => panic!("{statuses:?}: {other:?}"),
+        });
+        assert_eq!(failed, error, "{statuses:?} {times}");
+        assert_eq!(tokens_sent(&fake), tokens, "{statuses:?} {times}");
+        if !statuses.contains(&503) {
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        }
+    }
+}
+
+#[tokio::test]
+async fn sends_nothing_again_that_another_token_does_not_help() {
+    let denied = r#"{ "error": { "errors": [{ "reason": "permissionDenied" }] } }"#;
+    let client = |fake: &Arc<Fake>| {
+        Client::with_transport(Shared(Arc::clone(fake)))
+            .token_source(Renewable::default())
+            .fetch_retries(3)
+            .build()
+            .unwrap()
+    };
+
+    let fake = Fake::with_status(401, denied);
+    let fetched = client(&fake).app(PACKAGE).orders().get("GPA.1").await;
+    assert!(fetched.is_err());
+    assert_eq!(tokens_sent(&fake), ["token-1"]);
+
+    // A change.
+    let fake = answering_in_turn(&[401, 200]);
+    let refunded = client(&fake).app(PACKAGE).orders().refund("GPA.1").await;
+    assert!(refunded.is_err());
+    assert_eq!(tokens_sent(&fake), ["token-1"]);
+}
+
+#[tokio::test]
+async fn tells_a_refused_token_from_a_missing_permission_also_when_it_blots_the_reason() {
+    let denied = r#"{ "error": { "errors": [{ "reason": "permissionDenied" }] } }"#;
+    let refused = r#"{ "error": { "status": "UNAUTHENTICATED" } }"#;
+    // Each purchase token is spelled by what Google names.
+    let cases: [(&str, &str, &[&str]); 2] = [
+        ("permission", denied, &["token-1"]),
+        ("AUTH", refused, &["token-1", "token-2"]),
+    ];
+    for (purchase_token, body, tokens) in cases {
+        let fake = Fake::with_status(401, body);
+        let client = Client::with_transport(Shared(Arc::clone(&fake)))
+            .token_source(Renewable::default())
+            .fetch_retries(1)
+            .build()
+            .unwrap();
+        let fetched = client.app(PACKAGE).products().get(purchase_token).await;
+        assert!(fetched.is_err());
+        assert_eq!(tokens_sent(&fake), tokens, "{purchase_token}");
+    }
+}
+
+#[tokio::test]
+async fn reports_the_refusal_if_there_is_no_other_token() {
+    /// Has one token to give, and no other after that.
+    #[derive(Default)]
+    struct Single(AtomicBool);
+
+    impl TokenSource for Single {
+        fn access_token(&self) -> TokenFuture<'_> {
+            let token = if self.0.swap(true, Ordering::SeqCst) {
+                Err("no other token".into())
+            } else {
+                Ok("token-1".to_owned())
+            };
+            Box::pin(std::future::ready(token))
+        }
+    }
+
+    let fake = Fake::with_status(401, "");
+    let client = Client::with_transport(Shared(Arc::clone(&fake)))
+        .token_source(Single::default())
+        .fetch_retries(1)
+        .build()
+        .unwrap();
+
+    let error = client.app(PACKAGE).orders().get("GPA.1").await.unwrap_err();
+
+    assert_eq!(error.as_api_error().unwrap().status, 401);
+    assert_eq!(fake.requests().len(), 1);
+}
+
 #[test]
 fn a_call_and_what_it_answers_can_move_between_threads() {
     fn assert_send<T: Send>(_: &T) {}

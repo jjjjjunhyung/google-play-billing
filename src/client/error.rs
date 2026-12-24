@@ -211,6 +211,10 @@ pub struct ApiError {
     pub retry_after: Option<Duration>,
     /// Whether the error asked for a wait that `retry_after` leaves out.
     pub(super) hides_wait: bool,
+    /// Whether Google refused the access token. It answers `401` too for an
+    /// account it knows and that may not do what it asked, and another token
+    /// does not help there. Told before the reasons were blotted.
+    pub(super) refuses_access_token: bool,
     /// Behind a reference, which keeps the error small.
     operation: &'static Operation,
     /// Whether `reasons` holds every reason the error gave. It lacks those
@@ -378,9 +382,7 @@ impl ApiError {
     /// [`reason`](Self::reason) as well.
     pub fn is_permission_denied(&self) -> bool {
         !self.is_forbidden_by_quota()
-            && (self.status_name.as_deref() == Some("PERMISSION_DENIED")
-                || self.gives_reason("permissionDenied")
-                || self.gives_reason("userInsufficientPermission"))
+            && names_a_permission(self.status_name.as_deref(), &self.reasons)
     }
 
     /// Whether a quota ran out and Google answered `403` instead of `429`.
@@ -482,18 +484,23 @@ impl ApiError {
                 reasons: Vec::new(),
                 retry_after,
                 hides_wait,
+                refuses_access_token: status == 401,
                 operation,
                 has_every_reason: false,
             };
         };
         let message = blotter.blot(&error.message.unwrap_or_default());
-        let status_name = blotter.blot_whole(error.status);
         // The error list goes first: its reasons are the ones Google's
         // reference of the API names.
         let infos = error_infos(body);
         let mut has_every_reason = infos.is_some();
+        let mut entries = error.errors;
+        entries.extend(infos.into_iter().flatten());
+        let refuses_access_token =
+            status == 401 && !names_a_permission(error.status.as_deref(), &entries);
+        let status_name = blotter.blot_whole(error.status);
         let mut reasons = Vec::new();
-        for entry in error.errors.into_iter().chain(infos.into_iter().flatten()) {
+        for entry in entries {
             let entry = ErrorReason {
                 domain: blotter.blot_whole(entry.domain),
                 reason: blotter.blot_whole(entry.reason),
@@ -514,10 +521,23 @@ impl ApiError {
             reasons,
             retry_after,
             hides_wait,
+            refuses_access_token,
             operation,
             has_every_reason,
         }
     }
+}
+
+/// Whether the name of a status or one of the reasons says that the caller may
+/// not do what it asked.
+fn names_a_permission(status_name: Option<&str>, reasons: &[ErrorReason]) -> bool {
+    status_name == Some("PERMISSION_DENIED")
+        || reasons.iter().any(|entry| {
+            matches!(
+                entry.reason.as_deref(),
+                Some("permissionDenied" | "userInsufficientPermission")
+            )
+        })
 }
 
 /// Reads the value of a `Retry-After` header: a number of seconds, or the
