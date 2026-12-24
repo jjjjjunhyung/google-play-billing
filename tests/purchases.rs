@@ -668,6 +668,45 @@ fn items_grant_access_while_the_user_owns_them_and_they_have_not_expired() {
     );
 }
 
+/// Google Play makes no order for a purchase with a promo code.
+#[test]
+fn items_without_an_order_grant_access_if_no_item_has_one() {
+    let later = "2026-07-01T00:00:00Z";
+    let promo = json!({ "productId": "base", "expiryTime": later });
+    let ordered = json!({
+        "productId": "addon", "expiryTime": later, "latestSuccessfulOrderId": "GPA.1",
+    });
+    // The product that is to replace the base item later.
+    let next = json!({ "productId": "next" });
+    let cases = [
+        (vec![promo.clone()], vec!["base"]),
+        (vec![promo.clone(), next], vec!["base"]),
+        (vec![promo, ordered], vec!["addon"]),
+    ];
+
+    for (items, expected) in cases {
+        for (state, gives_access) in [
+            ("SUBSCRIPTION_STATE_ACTIVE", true),
+            ("SUBSCRIPTION_STATE_IN_GRACE_PERIOD", true),
+            ("SUBSCRIPTION_STATE_CANCELED", true),
+            ("SUBSCRIPTION_STATE_PENDING", false),
+            ("SUBSCRIPTION_STATE_ON_HOLD", false),
+        ] {
+            let purchase = subscription(json!({ "subscriptionState": state, "lineItems": items }));
+            let granted = |now: &str| -> Vec<&str> {
+                purchase
+                    .items_granting_access_at(time(now))
+                    .filter_map(|item| item.product_id.as_deref())
+                    .collect()
+            };
+
+            let expected = if gives_access { &expected[..] } else { &[] };
+            assert_eq!(granted("2026-06-01T00:00:00Z"), expected, "{state}");
+            assert!(granted(later).is_empty(), "{state}");
+        }
+    }
+}
+
 #[test]
 fn items_grant_access_only_while_the_subscription_does() {
     let now = time("2026-06-01T00:00:00Z");
@@ -982,6 +1021,47 @@ fn pending_or_acknowledged_product_needs_no_acknowledgement() {
     assert!(!acknowledged.needs_acknowledgement());
     assert_eq!(stateless.purchase_state(), PurchaseState::Unspecified);
     assert!(!stateless.needs_acknowledgement());
+}
+
+#[test]
+fn tells_whether_a_product_is_still_to_be_consumed() {
+    let (pending, acknowledged) = (
+        "ACKNOWLEDGEMENT_STATE_PENDING",
+        "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+    );
+    let (unconsumed, consumed) = (
+        json!({ "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED" }),
+        json!({ "consumptionState": "CONSUMPTION_STATE_CONSUMED" }),
+    );
+    let cases = [
+        ("PURCHASED", pending, &unconsumed, true),
+        // The app has acknowledged it.
+        ("PURCHASED", acknowledged, &unconsumed, true),
+        ("PURCHASED", acknowledged, &consumed, false),
+        ("PENDING", pending, &unconsumed, false),
+        ("CANCELLED", acknowledged, &unconsumed, false),
+        // It does not say whether it was consumed.
+        ("PURCHASED", pending, &json!({}), true),
+        ("PURCHASED", acknowledged, &json!({}), false),
+        ("PURCHASED", pending, &Value::Null, true),
+        ("PURCHASED", acknowledged, &Value::Null, false),
+    ];
+
+    for (state, acknowledgement, details, expected) in cases {
+        let purchase = product(json!({
+            "purchaseStateContext": { "purchaseState": state },
+            "acknowledgementState": acknowledgement,
+            "productLineItem": [
+                { "productId": "sword", "productOfferDetails": consumed },
+                { "productId": "coins", "productOfferDetails": details },
+            ],
+        }));
+
+        let case = format!("{state} {acknowledgement} {details}");
+        assert_eq!(purchase.needs_consumption("coins"), expected, "{case}");
+        assert!(!purchase.needs_consumption("sword"), "{case}");
+        assert!(!purchase.needs_consumption("not-in-it"), "{case}");
+    }
 }
 
 fn voided_purchases(json: Value) -> VoidedPurchasesListResponse {

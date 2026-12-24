@@ -366,17 +366,34 @@ impl ApiError {
     /// times as `401` and without a name. `userInsufficientPermission` is the
     /// reason Google's reference lists for subscriptions, with `403`.
     ///
-    /// A quota that ran out is `RESOURCE_EXHAUSTED` and credentials that
-    /// Google cannot tie to a caller are `UNAUTHENTICATED`, which this does
-    /// not count. The name and the reason are the ones the client keeps, as
+    /// Credentials that Google cannot tie to a caller are `UNAUTHENTICATED`,
+    /// which this does not count. Nor does it count a quota that ran out: that
+    /// is `RESOURCE_EXHAUSTED`, or `403` named `PERMISSION_DENIED` too, with a
+    /// reason such as `rateLimitExceeded`, and passes
+    /// ([`is_retryable`](Self::is_retryable)).
+    /// The name and the reason are the ones the client keeps, as
     /// for [`is_already_exists`](Self::is_already_exists), and an error the
     /// Google Play Developer API gives without a name and with another reason
     /// is not counted either: look at [`status`](Self::status) and
     /// [`reason`](Self::reason) as well.
     pub fn is_permission_denied(&self) -> bool {
-        self.status_name.as_deref() == Some("PERMISSION_DENIED")
-            || self.gives_reason("permissionDenied")
-            || self.gives_reason("userInsufficientPermission")
+        !self.is_forbidden_by_quota()
+            && (self.status_name.as_deref() == Some("PERMISSION_DENIED")
+                || self.gives_reason("permissionDenied")
+                || self.gives_reason("userInsufficientPermission"))
+    }
+
+    /// Whether a quota ran out and Google answered `403` instead of `429`.
+    fn is_forbidden_by_quota(&self) -> bool {
+        const REASONS: [&str; 5] = [
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+            "quotaExceeded",
+            "dailyLimitExceeded",
+            // The one of an `ErrorInfo`.
+            "RATE_LIMIT_EXCEEDED",
+        ];
+        self.status == 403 && REASONS.iter().any(|reason| self.gives_reason(reason))
     }
 
     /// Whether Google turned the request down with `409 Conflict` and the
@@ -397,13 +414,22 @@ impl ApiError {
     }
 
     /// Whether the same request may succeed later: the status is 429 Too Many
-    /// Requests or a server error (500, 502, 503 or 504), or the request met
-    /// [another change](Self::is_concurrent_update) of the same purchase.
+    /// Requests or a server error (500, 502, 503 or 504), a quota ran out, or
+    /// the request met [another change](Self::is_concurrent_update) of the same
+    /// purchase.
+    ///
+    /// The Google Play Developer API has a quota for each minute. Google can
+    /// answer `403` once it ran out, and then one of the
+    /// [`reasons`](Self::reasons) says so: `rateLimitExceeded`,
+    /// `userRateLimitExceeded`, `quotaExceeded`, `dailyLimitExceeded` or
+    /// `RATE_LIMIT_EXCEEDED`.
     ///
     /// [Failures](crate::client#failures) shows how to try again, and which
     /// requests not to send a second time.
     pub fn is_retryable(&self) -> bool {
-        matches!(self.status, 429 | 500 | 502 | 503 | 504) || self.is_concurrent_update()
+        matches!(self.status, 429 | 500 | 502 | 503 | 504)
+            || self.is_forbidden_by_quota()
+            || self.is_concurrent_update()
     }
 
     /// Reads the body of an error response, which may repeat what the request

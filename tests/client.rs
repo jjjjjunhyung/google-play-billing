@@ -1016,6 +1016,45 @@ async fn tells_errors_without_a_name_by_the_reasons_of_googles_reference() {
 }
 
 #[tokio::test]
+async fn tells_a_quota_that_ran_out_from_what_the_caller_may_not_do() {
+    let listed =
+        |reason: &str| json!({ "errors": [{ "domain": "usageLimits", "reason": reason }] });
+    let info = json!({ "details": [{
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED",
+    }] });
+    for (status, named_by, ran_out) in [
+        // How the API answered an upload once its quota had run out.
+        (403, listed("rateLimitExceeded"), true),
+        (403, listed("userRateLimitExceeded"), true),
+        (403, listed("quotaExceeded"), true),
+        (403, listed("dailyLimitExceeded"), true),
+        (403, info, true),
+        // The API is not turned on for the project.
+        (403, listed("accessNotConfigured"), false),
+        (400, listed("rateLimitExceeded"), false),
+    ] {
+        let mut error = named_by;
+        error["code"] = json!(status);
+        error["message"] = json!("Refused.");
+        error["status"] = json!("PERMISSION_DENIED");
+        let body = json!({ "error": error });
+        let server = server_answering(status, &body.to_string()).await;
+        let client = client_for(server.uri());
+
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get("PURCHASE_TOKEN")
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!(api.is_retryable(), ran_out, "{body}");
+        assert_eq!(api.is_permission_denied(), !ran_out, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn tells_an_error_for_a_token_google_play_has_no_purchase_for() {
     for (status, reason, invalid) in [
         // How Google Play answers a made-up token, and the names its reference
