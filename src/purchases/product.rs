@@ -126,8 +126,66 @@ impl ProductPurchaseV2 {
     /// product is recorded for the user. Google Play refunds and revokes a
     /// purchase that stays unacknowledged for three days, or for five minutes
     /// if it was made with a test card.
+    ///
+    /// This is false for a purchase that the app has acknowledged itself, also
+    /// for a product that is still to be consumed: see
+    /// [`needs_consumption`](Self::needs_consumption).
     pub fn needs_acknowledgement(&self) -> bool {
         self.is_purchased() && self.acknowledgement_state == AcknowledgementState::Pending
+    }
+
+    /// Whether the product `product_id` of the purchase should be consumed, if
+    /// it is one that the user can buy again.
+    ///
+    /// True while the purchase is paid for and holds that product unconsumed,
+    /// whether it is acknowledged or not. Until it is consumed the user cannot
+    /// buy it again. Consume it only once it is recorded for the user.
+    ///
+    /// The purchase does not say which products can be bought again, so ask only
+    /// for those. For any other,
+    /// [`needs_acknowledgement`](Self::needs_acknowledgement) tells what is
+    /// left to do:
+    ///
+    /// ```
+    /// use google_play_billing::purchases::ProductPurchaseV2;
+    ///
+    /// # fn main() -> Result<(), serde_json::Error> {
+    /// // The app has acknowledged it.
+    /// let purchase: ProductPurchaseV2 = serde_json::from_str(
+    ///     r#"{
+    ///         "purchaseStateContext": { "purchaseState": "PURCHASED" },
+    ///         "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+    ///         "productLineItem": [{
+    ///             "productId": "coins",
+    ///             "productOfferDetails": {
+    ///                 "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+    ///             }
+    ///         }]
+    ///     }"#,
+    /// )?;
+    /// assert!(!purchase.needs_acknowledgement());
+    /// assert!(purchase.needs_consumption("coins"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Where the purchase does not say whether the product was consumed, this is
+    /// what `needs_acknowledgement` says, since consuming a product acknowledges
+    /// it.
+    pub fn needs_consumption(&self, product_id: &str) -> bool {
+        self.is_purchased()
+            && self
+                .product_line_item
+                .iter()
+                .filter(|item| item.product_id.as_deref() == Some(product_id))
+                .map(|item| item.product_offer_details.as_ref())
+                .any(
+                    |details| match details.map(|details| &details.consumption_state) {
+                        Some(ConsumptionState::YetToBeConsumed) => true,
+                        Some(ConsumptionState::Consumed) => false,
+                        _ => self.needs_acknowledgement(),
+                    },
+                )
     }
 }
 

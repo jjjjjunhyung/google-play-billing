@@ -163,7 +163,9 @@ impl SubscriptionPurchaseV2 {
     /// An item is the user's once it has a
     /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
     /// that is not empty: a purchase lists the product that is to replace an
-    /// item before the user owns it. An item has expired once its
+    /// item before the user owns it. Google Play makes no order for a purchase
+    /// with a promo code, so if no item of the purchase has that ID, a missing
+    /// one does not count. An item has expired once its
     /// [`expiry_time`](SubscriptionPurchaseLineItem::expiry_time) is past, as
     /// an add-on the user removed does at the end of its billing period, and
     /// an item without an expiry time gives no access. During the grace
@@ -188,13 +190,12 @@ impl SubscriptionPurchaseV2 {
                 | SubscriptionState::InGracePeriod
                 | SubscriptionState::Canceled
         );
-        self.line_items.iter().filter(move |item| {
-            gives_access
-                && item
-                    .latest_successful_order_id
-                    .as_deref()
-                    .is_some_and(|order_id| !order_id.is_empty())
-        })
+        // The user owns at least one item of a purchase that gives access. So
+        // if none has an order, a missing one does not tell what is not owned.
+        let has_orders = self.line_items.iter().any(|item| item.has_order());
+        self.line_items
+            .iter()
+            .filter(move |item| gives_access && (item.has_order() || !has_orders))
     }
 
     /// The line items that entitle the user right now. The product ID and the
@@ -517,7 +518,9 @@ pub struct SubscriptionPurchaseLineItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_phase: Option<OfferPhase>,
     /// ID of the latest successful order for the item. Absent while the user
-    /// does not own the item yet.
+    /// does not own the item yet, and where there is no order: Google Play makes
+    /// none for a purchase with a promo code. So do not use it as a key in your
+    /// records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_successful_order_id: Option<String>,
     /// The promotion applied at signup, if any.
@@ -535,6 +538,13 @@ pub struct SubscriptionPurchaseLineItem {
     /// Developer-targeted offers registered for the item.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub developer_targeted_offers: Vec<DeveloperTargetedOffer>,
+}
+
+impl SubscriptionPurchaseLineItem {
+    fn has_order(&self) -> bool {
+        let order_id = self.latest_successful_order_id.as_deref();
+        order_id.is_some_and(|order_id| !order_id.is_empty())
+    }
 }
 
 /// An item that renews automatically.

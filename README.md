@@ -69,13 +69,14 @@ async fn verify_purchase(client: &Client, purchase_token: &str) -> Result<(), Er
         // token with it: a purchase gives it once.
 
         // Only then tell Google Play, or it refunds the purchase.
-        if purchase.needs_acknowledgement() {
-            match product_id {
-                // Can be bought again once it is consumed.
-                "coins" => products.consume(product_id, purchase_token).await?,
-                // Is bought once.
-                _ => products.acknowledge(product_id, purchase_token).await?,
+        if product_id == "coins" {
+            // Can be bought again once it is consumed.
+            if purchase.needs_consumption(product_id) {
+                products.consume(product_id, purchase_token).await?;
             }
+        } else if purchase.needs_acknowledgement() {
+            // Is bought once.
+            products.acknowledge(product_id, purchase_token).await?;
         }
     }
     Ok(())
@@ -144,8 +145,10 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
         Notification::OneTimeProduct(change) => {
             let purchase = app.products().get(&change.purchase_token).await?;
             if purchase.is_purchased() {
-                // Give the product for this purchase token, then consume or
-                // acknowledge the purchase, each unless you already have.
+                // Give the product for this purchase token, unless you already
+                // have. Then, if it can be bought again, consume it if it
+                // `needs_consumption(..)`. If not, acknowledge the purchase if
+                // it `needs_acknowledgement()`.
             }
         }
         Notification::VoidedPurchase(voided) => {

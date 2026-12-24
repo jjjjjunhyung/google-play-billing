@@ -1788,17 +1788,18 @@ impl<'a> Products<'a> {
     ///     purchase: &ProductPurchaseV2,
     ///     purchase_token: &str,
     /// ) -> Result<(), Error> {
-    ///     if !purchase.needs_acknowledgement() {
-    ///         return Ok(());
-    ///     }
     ///     let products = client.app("com.example.app").products();
     ///     for item in &purchase.product_line_item {
-    ///         match item.product_id.as_deref() {
-    ///             // Can be bought again once it is consumed.
-    ///             Some("coins") => products.consume("coins", purchase_token).await?,
+    ///         let Some(product_id) = item.product_id.as_deref() else { continue };
+    ///         if product_id == "coins" {
+    ///             // Can be bought again once it is consumed, also if the app has
+    ///             // acknowledged it.
+    ///             if purchase.needs_consumption(product_id) {
+    ///                 products.consume(product_id, purchase_token).await?;
+    ///             }
+    ///         } else if purchase.needs_acknowledgement() {
     ///             // Is bought once.
-    ///             Some(product_id) => products.acknowledge(product_id, purchase_token).await?,
-    ///             None => {}
+    ///             products.acknowledge(product_id, purchase_token).await?;
     ///         }
     ///     }
     ///     Ok(())
