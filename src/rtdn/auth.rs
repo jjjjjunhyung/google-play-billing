@@ -271,6 +271,9 @@ impl PushVerifier {
 
     /// Starts building a verifier that fetches Google's public keys through
     /// `transport`.
+    ///
+    /// In a test that can be the `test_util::PushSigner` of the `test-util`
+    /// feature, which has a key of its own to sign pushes with.
     pub fn with_transport(transport: impl Transport + 'static) -> PushVerifierBuilder {
         PushVerifierBuilder::new(Some(Box::new(transport)))
     }

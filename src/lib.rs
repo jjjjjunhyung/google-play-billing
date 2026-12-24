@@ -93,7 +93,8 @@
 //! For code that calls the client, the `test-util` feature has a stand-in for
 //! Google Play, `test_util::FakeGooglePlay`. A test sets its answers, errors
 //! included, and sees what was called. The module also makes purchases, and
-//! the pushes that bring a notification.
+//! the pushes that bring a notification. With `push-auth`, its `PushSigner`
+//! signs them for the `rtdn::PushVerifier` of a test.
 //!
 //! The client takes its answers from a mock server or from a transport of your
 //! own as well: see `ClientBuilder::base_url` and `Transport`.
