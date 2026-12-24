@@ -56,8 +56,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             order.state,
             OrderState::Refunded | OrderState::PartiallyRefunded
         ) {
-            // The money went back, or a part of it. Fetch the purchase of a
-            // subscription to see whether it goes on. That of a one-time product
+            // The money went back, or a part of it. Fetch the purchase: a
+            // subscription can go on, and of a one-time product some can be left.
+            // After a refund of all of it, the purchase of a one-time product
             // reads as cancelled, also if you let the user keep the product.
             println!("{order_id}: {}", order.state);
         }

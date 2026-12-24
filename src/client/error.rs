@@ -900,7 +900,7 @@ pub(crate) struct BodyText<'a> {
 
 /// Blots what a request carried out of the texts of its response: the
 /// purchase token or the refund token, what the body of an acknowledgement says
-/// of the user, and the access token. All of them are called tokens here.
+/// of the user, and the access tokens. All of them are called tokens here.
 ///
 /// A token is replaced wherever a text spells it: as it is, or with any of
 /// its bytes percent-encoded, with hex digits in either case, also when the
@@ -942,10 +942,14 @@ struct GaveUp;
 impl<'a> Blotter<'a> {
     #[cfg(test)]
     pub(crate) fn new(purchase_token: &'a str, access_token: &'a str) -> Self {
-        Self::for_request(Secret::PurchaseToken(purchase_token), access_token)
+        Self::for_request(Secret::PurchaseToken(purchase_token), [access_token])
     }
 
-    pub(crate) fn for_request(secret: Secret<'a>, access_token: &'a str) -> Self {
+    /// `access_tokens` are those that the call has sent so far.
+    pub(crate) fn for_request(
+        secret: Secret<'a>,
+        access_tokens: impl IntoIterator<Item = &'a (impl AsRef<str> + ?Sized + 'a)>,
+    ) -> Self {
         let mut tokens = Vec::new();
         let mut add = |text: &'a str, stand_in| {
             // An empty token is spelled nowhere.
@@ -989,7 +993,9 @@ impl<'a> Blotter<'a> {
             }
             Secret::None => quotes_other_formats = true,
         }
-        add(access_token, ACCESS_TOKEN);
+        for access_token in access_tokens {
+            add(access_token.as_ref(), ACCESS_TOKEN);
+        }
         Self {
             tokens,
             comparisons_left: MOST_COMPARISONS,
@@ -1477,7 +1483,7 @@ mod tests {
             token: r#"R3F"UND\T0K3N"#,
             in_json: [r#"R3F\"UND\\T0K3N"#, r#"R3F\\\"UND\\\\T0K3N"#],
         };
-        let mut blotter = Blotter::for_request(secret, "ya29.ACC3SS");
+        let mut blotter = Blotter::for_request(secret, ["ya29.ACC3SS"]);
 
         // The token as it is, as a quoted request body spells it, and as a
         // JSON text that quotes that body spells it.
@@ -1506,7 +1512,7 @@ mod tests {
             body,
             None,
             Timestamp::UNIX_EPOCH,
-            &mut Blotter::for_request(refund_token, ""),
+            &mut Blotter::for_request(refund_token, [""]),
         );
         let of_a_fetch = ApiError::from_response(
             &methods::SUBSCRIPTIONS_V2_GET,
@@ -1514,7 +1520,7 @@ mod tests {
             b"<html>Bad Gateway</html>",
             None,
             Timestamp::UNIX_EPOCH,
-            &mut Blotter::for_request(Secret::PurchaseToken("PURCH4SE"), ""),
+            &mut Blotter::for_request(Secret::PurchaseToken("PURCH4SE"), [""]),
         );
         let of_an_order = ApiError::from_response(
             &methods::ORDERS_GET,
@@ -1522,7 +1528,7 @@ mod tests {
             b"<html>Bad Gateway</html>",
             None,
             Timestamp::UNIX_EPOCH,
-            &mut Blotter::for_request(Secret::None, ""),
+            &mut Blotter::for_request(Secret::None, [""]),
         );
 
         assert_eq!(
@@ -1539,7 +1545,7 @@ mod tests {
             token: "R3FUND-T0K3N",
             in_json: ["R3FUND-T0K3N", "R3FUND-T0K3N"],
         };
-        let mut blotter = Blotter::for_request(secret, "");
+        let mut blotter = Blotter::for_request(secret, [""]);
 
         assert_eq!(
             blotter.blot("the review for R3FUND-T0K3N came too late"),

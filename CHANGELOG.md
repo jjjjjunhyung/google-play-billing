@@ -11,9 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ProductPurchaseV2::needs_consumption` tells whether a product that can be
   bought again is still to be consumed, also when the app has acknowledged the
-  purchase itself. The examples go by it: they went by `needs_acknowledgement`,
-  and left such a purchase unconsumed, so that the user could not buy the
-  product again.
+  purchase itself. The README and the documentation go by it: they went by
+  `needs_acknowledgement`, and left such a purchase unconsumed, so that the user
+  could not buy the product again.
 - `test_util::PushSigner`, with the features `test-util` and `push-auth`, signs
   pushes with a key of its own and gives a `PushVerifier` that key in place of
   Google's. An endpoint can be tested with the check of its pushes turned on.
@@ -36,9 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The documentation of `purchases` says how to give a one-time product and take it
   back once for each refund, what to do with a purchase you refuse, and how to
   keep both kinds of purchase in SQL tables.
-- The examples act on a voided purchase by fetching it, and no longer by the
-  notification alone. They give as many of a product as `refundable_quantity` says
-  are left.
+- The README and the documentation of `rtdn` say to fetch the purchase on a
+  notification of a voided one, and not to go by the notification alone. The
+  `push_endpoint` example fetches it. Of a one-time product, the example prints
+  as many as `refundable_quantity` says are left.
 - The `reconcile_orders` example prints all voided purchases, also those without
   an order ID and those of orders it was not given.
 
@@ -65,7 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request fails with an error, and does not panic any more, if the token server
   answers with a lifetime that the clock cannot count, or if Google refuses it
   while the clock of the system is set beyond the year 9999. Nor does
-  `application_default_credentials` panic on such a lifetime.
+  `application_default_credentials` panic on such a lifetime. A program built
+  with `panic = "abort"` still ends on one, as the panic is that of a dependency.
 
 ## [0.3.1] - 2026-12-24
 

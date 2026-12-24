@@ -214,11 +214,13 @@
 //! - Acknowledge or consume the purchase after the `COMMIT`, and then set
 //!   `unsettled` to false. A server can stop before it gets there, and no
 //!   notification comes again for that. So look for rows that are `unsettled` from
-//!   time to time, and handle each as if there had been a notification. Set
-//!   `unsettled` to false without a request only if the purchase needs none any
-//!   more. For a product that can be bought again,
-//!   [`needs_consumption`](ProductPurchaseV2::needs_consumption) says so: the
-//!   purchase can be acknowledged and the product still unconsumed.
+//!   time to time, and handle each as if there had been a notification. Two of your
+//!   servers can then send the request for the same purchase. That gives the user
+//!   nothing twice, but Google Play may refuse the later one: fetch the purchase
+//!   again to see that it is settled. Set `unsettled` to false without a request
+//!   only if the purchase needs none any more. For a product that can be bought
+//!   again, [`needs_consumption`](ProductPurchaseV2::needs_consumption) says so:
+//!   the purchase can be acknowledged and the product still unconsumed.
 //! - Raise `version` with every other change of a row too, such as when you set
 //!   `kept`.
 //!

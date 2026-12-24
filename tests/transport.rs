@@ -1883,13 +1883,19 @@ async fn tells_the_token_source_which_token_google_refused() {
     }
 }
 
-/// Answers with `statuses` in turn, and with the last of them from then on.
+/// Answers with `statuses` in turn, and with the last of them from then on. A
+/// `403` says that a quota ran out.
 fn answering_in_turn(statuses: &'static [u16]) -> Arc<Fake> {
     let answered = AtomicUsize::new(0);
     Fake::answering(move || {
         let index = answered.fetch_add(1, Ordering::SeqCst);
         let status = statuses[index.min(statuses.len() - 1)];
-        Ok(response(status, if status == 200 { "{}" } else { "" }))
+        let body = match status {
+            200 => "{}",
+            403 => r#"{ "error": { "errors": [{ "reason": "rateLimitExceeded" }] } }"#,
+            _ => "",
+        };
+        Ok(response(status, body))
     })
 }
 
@@ -1908,7 +1914,7 @@ async fn sends_a_fetch_again_with_another_token_once_google_refused_the_first() 
     /// The statuses of the answers, the retries, the tokens sent and the status
     /// the call fails with.
     type Case = (&'static [u16], u32, &'static [&'static str], Option<u16>);
-    let cases: [Case; 7] = [
+    let cases: [Case; 9] = [
         (&[401, 200], 1, &["token-1", "token-2"], None),
         // Without being told to retry.
         (&[401, 200], 0, &["token-1"], Some(401)),
@@ -1929,6 +1935,13 @@ async fn sends_a_fetch_again_with_another_token_once_google_refused_the_first() 
             &["token-1", "token-1", "token-2"],
             None,
         ),
+        (&[401, 403], 1, &["token-1", "token-2"], Some(403)),
+        (
+            &[401, 403, 200],
+            2,
+            &["token-1", "token-2", "token-2"],
+            None,
+        ),
     ];
     for (statuses, times, tokens, error) in cases {
         let fake = answering_in_turn(statuses);
@@ -1947,8 +1960,49 @@ async fn sends_a_fetch_again_with_another_token_once_google_refused_the_first() 
         });
         assert_eq!(failed, error, "{statuses:?} {times}");
         assert_eq!(tokens_sent(&fake), tokens, "{statuses:?} {times}");
-        if !statuses.contains(&503) {
+        if !statuses.contains(&503) && !statuses.contains(&403) {
             assert_eq!(started.elapsed(), Duration::ZERO);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn blots_the_tokens_sent_before_out_of_an_answer_too() {
+    /// Gives another token each time.
+    struct Rotating(AtomicUsize);
+
+    impl TokenSource for Rotating {
+        fn access_token(&self) -> TokenFuture<'_> {
+            let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(std::future::ready(Ok(format!("token-{number}"))))
+        }
+    }
+
+    let quoted = r#"{ "error": { "message": "Got token-1, then token-2." } }"#;
+    for (first, second, body) in [
+        (503, 400, quoted),
+        (401, 401, quoted),
+        (401, 400, quoted),
+        (401, 400, "token-1, token-2"),
+    ] {
+        let answered = AtomicUsize::new(0);
+        let fake = Fake::answering(move || {
+            let is_first = answered.fetch_add(1, Ordering::SeqCst) == 0;
+            Ok(response(if is_first { first } else { second }, body))
+        });
+        let client = Client::with_transport(Shared(Arc::clone(&fake)))
+            .token_source(Rotating(AtomicUsize::new(0)))
+            .fetch_retries(1)
+            .build()
+            .unwrap();
+
+        let error = client.app(PACKAGE).orders().get("GPA.1").await.unwrap_err();
+
+        assert_eq!(tokens_sent(&fake), ["token-1", "token-2"]);
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains("token-1"), "{text}");
+            assert!(!text.contains("token-2"), "{text}");
+            assert_eq!(text.matches("[access token]").count(), 2, "{text}");
         }
     }
 }

@@ -42,7 +42,7 @@ base64 = "0.23"
 gcp_auth = { version = "0.13", default-features = false, optional = true }
 # The errors of the HTTP/2 connections of reqwest. It has to be the version
 # that hyper uses.
-h2 = { version = "0.4.16", optional = true }
+h2 = { version = "0.4.2", optional = true }
 # The requests and responses a transport passes on, and the parser gcp_auth
 # hands the token_uri of a key to.
 http = { version = "1.1", optional = true }
