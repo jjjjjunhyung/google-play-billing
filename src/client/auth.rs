@@ -140,8 +140,10 @@ mod gcp {
     use std::error::Error as StdError;
     use std::fmt;
     use std::future::Future;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::Path;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::task::Poll;
 
     use serde::Deserialize;
     use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -245,7 +247,11 @@ mod gcp {
                 ("metadata server", Credentials::MetadataServer),
                 ("gcloud tool", Credentials::GcloudTool),
             ] {
-                match credentials.provider().await {
+                let Some(provider) = unless_it_panics(credentials.provider()).await else {
+                    // As with TLS below: another account is no answer to that.
+                    return Err(format!("{place}: getting an access token panicked").into());
+                };
+                match provider {
                     Ok(provider) => return Ok(Self::new(credentials, provider)),
                     // That says nothing about the credentials, so it is no
                     // reason to turn to the next ones.
@@ -311,21 +317,40 @@ mod gcp {
         }
     }
 
+    /// Waits for `future`. Gives nothing if it panics, as `gcp_auth` does on a
+    /// token that is to last longer than its clock can count.
+    pub(super) async fn unless_it_panics<T>(future: impl Future<Output = T>) -> Option<T> {
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(|context| {
+            // A future that panicked is dropped and never polled again.
+            let poll = AssertUnwindSafe(|| future.as_mut().poll(context));
+            match catch_unwind(poll) {
+                Ok(poll) => poll.map(Some),
+                Err(_) => Poll::Ready(None),
+            }
+        })
+        .await
+    }
+
     /// Gets a token on a task of its own. A wait that blocks the thread then
     /// holds up that task alone, and the time limit of the client can end
     /// the request on another thread. The task is cancelled when the client
     /// stops waiting for it, so that it does not hold on to what `gcp_auth`
-    /// locks while it renews a token.
+    /// locks while it renews a token. A panic ends the task, and is an error
+    /// here.
     pub(super) fn on_a_task_of_its_own(
         fetch: impl Future<Output = Result<String, BoxError>> + Send + 'static,
     ) -> TokenFuture<'static> {
-        let mut task = CancelledWhenDropped(tokio::spawn(fetch));
+        // Caught inside the task: a runtime can be set to shut down when a task
+        // panics.
+        let mut task = CancelledWhenDropped(tokio::spawn(async {
+            let fetched = unless_it_panics(fetch).await;
+            fetched.unwrap_or_else(|| Err("getting the access token panicked".into()))
+        }));
         Box::pin(async move {
-            match (&mut task.0).await {
-                Ok(token) => token,
-                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                Err(_) => Err("getting the access token was cancelled".into()),
-            }
+            (&mut task.0)
+                .await
+                .unwrap_or_else(|_| Err("getting the access token was cancelled".into()))
         })
     }
 
@@ -691,7 +716,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::gcp::on_a_task_of_its_own;
+    use super::gcp::{on_a_task_of_its_own, unless_it_panics};
     use super::{TokenFuture, TokenSource};
     use crate::client::http::Request;
     use crate::client::{Client, Error, Transport, TransportFuture};
@@ -767,6 +792,16 @@ mod tests {
 
         assert!(error.is_timeout(), "{error:?}");
         assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn says_that_the_search_for_credentials_panicked() {
+        let panicking = async {
+            tokio::task::yield_now().await;
+            panic!("on purpose")
+        };
+        assert_eq!(unless_it_panics::<()>(panicking).await, None);
+        assert_eq!(unless_it_panics(async { 7 }).await, Some(7));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -263,9 +263,10 @@ pub use http;
 
 use call::{Decoder, Prepared};
 pub(crate) use error::TimedOut;
-use error::{Blotter, Secret};
+use error::{ACCOUNT_ID, Blotter, BodyText, DEVELOPER_PAYLOAD, PROFILE_ID, Secret};
 pub(crate) use operation::methods;
 
+use crate::clock;
 use crate::external_transactions::{ExternalTransaction, RefundExternalTransactionRequest};
 use crate::orders::{BatchGetOrdersResponse, Order, OrdersReviewRefundRequest};
 use crate::purchases::{
@@ -477,7 +478,7 @@ impl Client {
                 head.status.as_u16(),
                 body.as_deref().unwrap_or_default(),
                 head.headers.get(RETRY_AFTER).map(|value| value.as_bytes()),
-                Timestamp::now(),
+                clock::now(),
                 &mut blotter,
             );
             if error.refuses_access_token {
@@ -658,12 +659,33 @@ impl ClientBuilder {
     /// Identity Federation, pass a [`TokenSource`] to
     /// [`token_source`](Self::token_source).
     ///
+    /// The search has no time limit of its own: a metadata server that takes
+    /// the connection and does not answer holds it up for as long as it likes.
+    /// Set one with `tokio::time::timeout`. The search then ends there, and
+    /// nothing else is tried:
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use google_play_billing::client::ClientBuilder;
+    ///
+    /// async fn with_credentials(
+    ///     builder: ClientBuilder,
+    /// ) -> Result<ClientBuilder, Box<dyn std::error::Error>> {
+    ///     let search = builder.application_default_credentials();
+    ///     Ok(tokio::time::timeout(Duration::from_secs(10), search).await??)
+    /// }
+    /// ```
+    ///
+    /// `gcp_auth` waits for the `gcloud` tool on its thread, so a limit does
+    /// not cut that short: see [`token_timeout`](Self::token_timeout).
+    ///
     /// # Errors
     ///
     /// [`Error::Configuration`] when `gcp_auth` finds no credentials it can
     /// use, also when `GOOGLE_APPLICATION_CREDENTIALS` names another kind of
-    /// file, and when it cannot set up the HTTPS client it fetches tokens
-    /// with.
+    /// file, when it cannot set up the HTTPS client it fetches tokens with, and
+    /// when it panics on what a server answers.
     #[cfg(feature = "gcp-auth")]
     pub async fn application_default_credentials(self) -> Result<Self, Error> {
         let source = auth::GcpAuthSource::from_environment()
@@ -987,6 +1009,38 @@ fn json_spelling(text: &str) -> Result<String, Error> {
     Ok(quoted[1..quoted.len() - 1].to_owned())
 }
 
+/// What the body of an acknowledgement says of the user.
+fn of_the_user(
+    request: &SubscriptionPurchasesAcknowledgeRequest,
+) -> Result<Vec<BodyText<'_>>, Error> {
+    let ids = request.external_account_ids.as_ref();
+    let texts = [
+        (
+            ids.and_then(|ids| ids.obfuscated_account_id.as_deref()),
+            ACCOUNT_ID,
+        ),
+        (
+            ids.and_then(|ids| ids.obfuscated_profile_id.as_deref()),
+            PROFILE_ID,
+        ),
+        (request.developer_payload.as_deref(), DEVELOPER_PAYLOAD),
+    ];
+    let given = texts
+        .into_iter()
+        .filter_map(|(text, stand_in)| Some((text?, stand_in)));
+    given
+        .map(|(text, stand_in)| {
+            let once = json_spelling(text)?;
+            let twice = json_spelling(&once)?;
+            Ok(BodyText {
+                text,
+                in_json: [once, twice],
+                stand_in,
+            })
+        })
+        .collect()
+}
+
 /// The body of `purchases.subscriptionsv2.cancel`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1280,6 +1334,12 @@ impl<'a> Subscriptions<'a> {
     ///
     /// `subscription_id` is what it is for [`acknowledge`](Self::acknowledge).
     ///
+    /// The IDs and the developer payload are kept out of the errors of this
+    /// method like the purchase token, also where Google Play quotes the body of
+    /// the request. If the request has any of them, an answer that is not in
+    /// Google's error format, as a proxy may send, is reported by its status
+    /// alone.
+    ///
     /// # Errors
     ///
     /// Those of [`acknowledge`](Self::acknowledge), and
@@ -1305,13 +1365,17 @@ impl<'a> Subscriptions<'a> {
             "tokens",
             &action,
         ])?;
+        let of_the_user = of_the_user(request)?;
+        let secret = if of_the_user.is_empty() {
+            Secret::PurchaseToken(purchase_token)
+        } else {
+            Secret::Acknowledgement {
+                purchase_token,
+                of_the_user: &of_the_user,
+            }
+        };
         self.app
-            .post(
-                &methods::SUBSCRIPTIONS_ACKNOWLEDGE,
-                url,
-                Some(body),
-                Secret::PurchaseToken(purchase_token),
-            )
+            .post(&methods::SUBSCRIPTIONS_ACKNOWLEDGE, url, Some(body), secret)
             .await
     }
 
@@ -2324,8 +2388,10 @@ impl<'a> Orders<'a> {
     /// The refund token is kept out of the errors of this method like a
     /// purchase token, also where Google Play quotes the body of the
     /// request. An answer that is not in Google's error format, as a proxy
-    /// may send, is reported by its status alone. Other values of the
-    /// request are not kept out, and Google Play may repeat one it refuses.
+    /// may send, is reported by its status alone. If the request lists
+    /// [`consumption_usage_events`](OrdersReviewRefundRequest::consumption_usage_events),
+    /// which can hold IP addresses and places, the error has no message, and
+    /// only names that this crate knows: see [`ApiError`].
     ///
     /// # Errors
     ///
@@ -2355,9 +2421,16 @@ impl<'a> Orders<'a> {
             },
             _ => Secret::None,
         };
-        self.app
+        let mut reviewed = self
+            .app
             .post(&methods::ORDERS_REVIEW_REFUND, url, Some(body), secret)
-            .await
+            .await;
+        if let Err(Error::Api(error)) = &mut reviewed {
+            if !request.consumption_usage_events.is_empty() {
+                error.keep_known_names();
+            }
+        }
+        reviewed
     }
 
     async fn refund_with(self, order_id: &str, revoke: bool) -> Result<(), Error> {
