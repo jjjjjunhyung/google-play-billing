@@ -728,16 +728,18 @@ impl Session {
             .find_map(|item| item.product_id.clone());
         let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
         let app = client.app(&package_name);
-        let consumed = |purchase: &ProductPurchaseV2| {
+        let is_consumed = |purchase: &ProductPurchaseV2, product_id: &str| {
             purchase.product_line_item.iter().any(|item| {
-                item.product_offer_details
-                    .as_ref()
-                    .is_some_and(|details| details.consumption_state == ConsumptionState::Consumed)
+                item.product_id.as_deref() == Some(product_id)
+                    && item.product_offer_details.as_ref().is_some_and(|details| {
+                        details.consumption_state == ConsumptionState::Consumed
+                    })
             })
         };
         match product_id {
             Some(product_id)
-                if self.config.consume.contains(&product_id) && !consumed(&purchase) =>
+                if self.config.consume.contains(&product_id)
+                    && purchase.needs_consumption(&product_id) =>
             {
                 let method = "purchases.products.consume";
                 let consumed_now = app.products().consume(&product_id, token);
@@ -745,7 +747,7 @@ impl Session {
                     Ok(()) => {
                         self.report.worked(method);
                         if let Ok(after) = self.product(token, IfGone::Fail).await
-                            && !consumed(&after)
+                            && !is_consumed(&after, &product_id)
                         {
                             self.report.finding(format!(
                                 "{method}: the purchase is not consumed afterwards"

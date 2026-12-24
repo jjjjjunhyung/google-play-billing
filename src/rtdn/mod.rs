@@ -99,8 +99,10 @@
 //!         Notification::OneTimeProduct(change) => {
 //!             let purchase = app.products().get(&change.purchase_token).await?;
 //!             if purchase.is_purchased() {
-//!                 // Give the product for this purchase token, then acknowledge
-//!                 // or consume the purchase, each unless you already have.
+//!                 // Give the product for this purchase token, unless you
+//!                 // already have. Then, if it can be bought again, consume it
+//!                 // if `purchase.needs_consumption(..)`. If not, acknowledge
+//!                 // the purchase if `purchase.needs_acknowledgement()`.
 //!             }
 //!         }
 //!         Notification::VoidedPurchase(voided) => {

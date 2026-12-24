@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ProductPurchaseV2::needs_consumption` tells whether a product that can be
+  bought again is still to be consumed, also when the app has acknowledged the
+  purchase itself. The examples go by it: they went by `needs_acknowledgement`,
+  and left such a purchase unconsumed, so that the user could not buy the
+  product again.
+
+### Fixed
+
+- A subscription without an order gives access. Google Play makes no order for a
+  purchase with a promo code, and an active subscription without one had no
+  `items_granting_access`, so it was not to be acknowledged either. If another
+  item has an order, an item without one still gives none.
+- A `403` that says that a quota ran out, such as `rateLimitExceeded`, is
+  `is_retryable`, and `fetch_retries` tries the fetch again. It is not
+  `is_permission_denied` any more, which it was if Google named it
+  `PERMISSION_DENIED`.
+
 ## [0.3.1] - 2026-12-24
 
 Code written for 0.3.0 builds without a change, and the options that this

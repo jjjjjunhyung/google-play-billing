@@ -1611,12 +1611,16 @@ async fn sends_a_fetch_again_as_often_as_it_was_told() {
 
 #[tokio::test(start_paused = true)]
 async fn sends_a_fetch_again_after_a_failure_that_may_pass() {
-    let failures: [Failure; 10] = [
+    let failures: [Failure; 11] = [
         || Err(TransportError::new("connection reset")),
         || Err(TransportError::connect("connection refused")),
         || Err(TransportError::timeout("too slow")),
         || Ok(head(200, broken_off())),
         || Ok(response(429, "")),
+        || {
+            let error = r#"{ "error": { "errors": [{ "reason": "rateLimitExceeded" }] } }"#;
+            Ok(response(403, error))
+        },
         || Ok(response(500, "")),
         || Ok(response(502, "")),
         || Ok(response(503, "")),
