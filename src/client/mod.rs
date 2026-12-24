@@ -350,7 +350,8 @@ impl Client {
         }
     }
 
-    /// Sends a request, a fetch as often as [`retry`] says, and hands the body
+    /// Sends a request, a fetch as often as [`retry`] says and once more with
+    /// another access token if Google refused the first, and hands the body
     /// of a success response to `read`, or the error that kept the body from
     /// arriving. `body` is the JSON body of a method that takes one, and
     /// `secret` is the token the request carries in its path or its body, if
@@ -364,26 +365,68 @@ impl Client {
         secret: Secret<'_>,
         read: impl Fn(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let limit = self.inner.fetch_retries;
         let mut sent_again = 0;
+        let mut renewed_token = None;
+        let mut may_renew_token = !operation.changes_state() && limit > 0;
         loop {
             let traced = trace::Request::new(*operation);
             let (method, url, body) = (method.clone(), url.clone(), body.clone());
-            let exchange = self.exchange(operation, method, url, body, secret, &read, &traced);
+            let mut refused_token = None;
+            let exchange = self.exchange(
+                operation,
+                method,
+                url,
+                body,
+                secret,
+                &read,
+                renewed_token.take(),
+                &mut refused_token,
+                &traced,
+            );
             let error = match trace::client_request(&traced, exchange).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
-            let limit = self.inner.fetch_retries;
-            match retry::wait_before_retry(operation, &error, sent_again, limit) {
-                Some(wait) => tokio::time::sleep(wait).await,
-                None => return Err(error),
+            if let Some(refused) = refused_token {
+                if !may_renew_token || sent_again >= limit {
+                    return Err(error);
+                }
+                may_renew_token = false;
+                match self.access_token().await {
+                    Ok(token) if token != refused => renewed_token = Some(token),
+                    // The refusal says more than what kept the source from
+                    // giving another token.
+                    _ => return Err(error),
+                }
+            } else {
+                match retry::wait_before_retry(operation, &error, sent_again, limit) {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => return Err(error),
+                }
             }
             sent_again += 1;
         }
     }
 
+    /// Asks the token source for an access token, within the time limit.
+    async fn access_token(&self) -> Result<String, Error> {
+        let limit = self.inner.token_timeout;
+        within(deadline(limit), self.inner.tokens.access_token())
+            .await
+            .ok_or_else(|| {
+                Error::Auth(Box::new(TimedOut {
+                    what: "getting the access token",
+                    limit,
+                }))
+            })?
+            .map_err(Error::Auth)
+    }
+
     /// Sends a request once, from getting the access token to reading the
-    /// answer, noting its status for `traced`.
+    /// answer, noting its status for `traced`. `token` is the access token to
+    /// send if there is one already. One that Google refuses is left in
+    /// `refused_token`.
     #[allow(clippy::too_many_arguments)]
     async fn exchange<T>(
         &self,
@@ -393,18 +436,15 @@ impl Client {
         body: Option<String>,
         secret: Secret<'_>,
         read: impl Fn(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
+        token: Option<String>,
+        refused_token: &mut Option<String>,
         traced: &trace::Request,
     ) -> Result<T, Error> {
         let inner = &self.inner;
-        let access_token = within(deadline(inner.token_timeout), inner.tokens.access_token())
-            .await
-            .ok_or_else(|| {
-                Error::Auth(Box::new(TimedOut {
-                    what: "getting the access token",
-                    limit: inner.token_timeout,
-                }))
-            })?
-            .map_err(Error::Auth)?;
+        let access_token = match token {
+            Some(token) => token,
+            None => self.access_token().await?,
+        };
         let request = http_request(operation, method, url, body, &access_token)?;
         // One limit for the head and the body of the response together.
         let ends = deadline(inner.timeout);
@@ -440,10 +480,9 @@ impl Client {
                 Timestamp::now(),
                 &mut blotter,
             );
-            // Google answers `401` too for an account it knows and that may
-            // not do what it asked.
-            if error.status == 401 && !error.is_permission_denied() {
+            if error.refuses_access_token {
                 inner.tokens.discard_access_token(&access_token);
+                *refused_token = Some(access_token);
             }
             Err(Error::Api(error))
         }
@@ -674,7 +713,8 @@ impl ClientBuilder {
     ///
     /// A failure that may pass is an answer that [`ApiError::is_retryable`]
     /// tells, or an [`Error::Transport`]: no answer came, or not all of it. Any
-    /// other error comes back at once, an [`Error::Auth`] too.
+    /// other error comes back at once, an [`Error::Auth`] too, except for a
+    /// `401` that refuses the access token (see below).
     ///
     /// Before it tries again the client waits: up to 200 ms the first time,
     /// then up to twice as long each time, and no more than 12.8 seconds. If
@@ -682,10 +722,15 @@ impl ClientBuilder {
     /// long, but an error that asks for more than 30 seconds comes back at
     /// once. So does one that asks for a wait which `retry_after` leaves out.
     ///
+    /// When Google refuses the access token, the client asks the
+    /// [`TokenSource`] for another. If it gives one, the fetch is sent again
+    /// with it, without a wait. That happens once for each call and counts as
+    /// one of the `times`.
+    ///
     /// Each try has the whole [`timeout`](Self::timeout), and its access token
     /// the whole [`token_timeout`](Self::token_timeout). So with
-    /// `fetch_retries(2)` and a server that never answers, a call takes over 90
-    /// seconds.
+    /// `fetch_retries(2)`, a call whose requests all run into their time limit
+    /// takes over 90 seconds.
     pub fn fetch_retries(mut self, times: u32) -> Self {
         self.fetch_retries = times;
         self

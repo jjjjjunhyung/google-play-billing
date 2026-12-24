@@ -302,6 +302,7 @@ pub use reqwest_transport::ReqwestTransport;
 #[cfg(feature = "reqwest")]
 mod reqwest_transport {
     use std::fmt;
+    use std::time::Duration;
 
     use http::{Request, Response};
 
@@ -328,13 +329,23 @@ mod reqwest_transport {
         /// or the server turned the request away over HTTP/2
         /// (`REFUSED_STREAM`, or a graceful `GOAWAY`).
         ///
+        /// A connection can die without a word, as when a firewall forgets it.
+        /// So the transport pings the server on an HTTP/2 connection that has
+        /// been silent for 10 seconds, and gives the connection up if the
+        /// answer to that takes another 10. The requests that wait on it fail,
+        /// not always with an error that
+        /// [`is_timeout`](TransportError::is_timeout), and the next one makes a
+        /// new connection. With a
+        /// [`timeout`](crate::client::ClientBuilder::timeout) shorter than
+        /// these 20 seconds, requests can run into it on the dead connection
+        /// until then, each retry too. A transport made
+        /// [`from_builder`](Self::from_builder) can ping sooner.
+        ///
         /// # Errors
         ///
         /// [`Error::Configuration`] if `reqwest` cannot set up its TLS.
         pub fn new() -> Result<Self, Error> {
-            // The user agent goes with the CONNECT request to an HTTPS proxy
-            // too, which does not carry the headers of the request.
-            build(guarded(reqwest::Client::builder().user_agent(USER_AGENT)))
+            build(guarded(default_builder()))
         }
 
         /// Makes the transport from a `reqwest` client builder set up the way
@@ -370,8 +381,11 @@ mod reqwest_transport {
         /// # fn transport() -> Result<ReqwestTransport, google_play_billing::client::Error> {
         /// let transport = ReqwestTransport::from_builder(
         ///     reqwest::Client::builder()
-        ///         .pool_idle_timeout(Duration::from_secs(30))
-        ///         .connect_timeout(Duration::from_secs(5)),
+        ///         .connect_timeout(Duration::from_secs(2))
+        ///         // A builder pings only if told to.
+        ///         .http2_keep_alive_interval(Duration::from_secs(4))
+        ///         .http2_keep_alive_timeout(Duration::from_secs(2))
+        ///         .http2_keep_alive_while_idle(true),
         /// )?;
         /// # Ok(transport)
         /// # }
@@ -384,6 +398,20 @@ mod reqwest_transport {
         pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
             build(guarded(builder).retry(reqwest::retry::never()))
         }
+    }
+
+    /// What a transport is made from unless the caller brings a builder.
+    fn default_builder() -> reqwest::ClientBuilder {
+        const SILENCE: Duration = Duration::from_secs(10);
+        reqwest::Client::builder()
+            // It goes with the CONNECT request to an HTTPS proxy too, which
+            // does not carry the headers of the request.
+            .user_agent(USER_AGENT)
+            .http2_keep_alive_interval(SILENCE)
+            .http2_keep_alive_timeout(SILENCE)
+            // Without this, a new connection whose first request gets no
+            // answer at all is not pinged either.
+            .http2_keep_alive_while_idle(true)
     }
 
     /// Settings that keep the tokens of a request where they belong.
@@ -446,6 +474,120 @@ mod reqwest_transport {
             (true, false) => TransportError::connect(error),
             (false, true) => TransportError::timeout(error),
             (false, false) => TransportError::new(error),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::net::SocketAddr;
+        use std::sync::Arc;
+
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::Notify;
+
+        use super::*;
+
+        /// Starts an HTTP/2 server that answers the first request of a
+        /// connection, and then takes in what comes without a word. On its
+        /// first `mute` connections it does not answer that one either.
+        /// `asked` hears of each request.
+        async fn server_that_falls_silent(mute: usize, asked: &Arc<Notify>) -> SocketAddr {
+            let asked = Arc::clone(asked);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut connections = 0;
+                while let Ok((stream, _)) = listener.accept().await {
+                    connections += 1;
+                    tokio::spawn(serve(stream, connections <= mute, Arc::clone(&asked)));
+                }
+            });
+            address
+        }
+
+        async fn serve(
+            mut stream: TcpStream,
+            is_mute: bool,
+            asked: Arc<Notify>,
+        ) -> std::io::Result<()> {
+            const HEADERS: u8 = 1;
+            const EMPTY_SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+            // The end of the headers and of the first stream. The one byte of
+            // the headers says `:status: 200`.
+            const ANSWER: [u8; 10] = [0, 0, 1, HEADERS, 5, 0, 0, 0, 1, 0x88];
+
+            stream.write_all(&EMPTY_SETTINGS).await?;
+            let mut preface = [0; 24];
+            stream.read_exact(&mut preface).await?;
+            let mut is_silent = is_mute;
+            loop {
+                let mut head = [0; 9];
+                stream.read_exact(&mut head).await?;
+                let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+                let mut payload = vec![0; length as usize];
+                stream.read_exact(&mut payload).await?;
+                if head[3] == HEADERS {
+                    asked.notify_one();
+                    if !is_silent {
+                        is_silent = true;
+                        stream.write_all(&ANSWER).await?;
+                    }
+                }
+            }
+        }
+
+        /// The status the server at `address` answers a request with.
+        async fn status(
+            transport: &ReqwestTransport,
+            address: SocketAddr,
+        ) -> Result<u16, TransportError> {
+            let request = Request::get(format!("http://{address}/"));
+            let answer = transport.send(request.body(Vec::new()).unwrap()).await?;
+            Ok(answer.status().as_u16())
+        }
+
+        fn transport() -> ReqwestTransport {
+            let builder = default_builder().http2_prior_knowledge().no_proxy();
+            build(guarded(builder)).unwrap()
+        }
+
+        #[tokio::test]
+        async fn gives_up_a_connection_that_does_not_answer() {
+            let asked = Arc::new(Notify::new());
+            let address = server_that_falls_silent(1, &asked).await;
+            let transport = transport();
+
+            // The clock may only run ahead once the request is on its way.
+            let waits = async {
+                asked.notified().await;
+                tokio::time::pause();
+                tokio::time::sleep(Duration::from_secs(21)).await;
+            };
+            let error = tokio::select! {
+                answer = status(&transport, address) => answer.unwrap_err(),
+                () = waits => panic!("the connection was kept"),
+            };
+            tokio::time::resume();
+
+            assert!(!error.is_connect(), "{error:?}");
+            // On a new connection.
+            assert_eq!(status(&transport, address).await.unwrap(), 200);
+        }
+
+        #[tokio::test]
+        async fn sends_nothing_on_a_connection_that_died_at_rest() {
+            let address = server_that_falls_silent(0, &Arc::default()).await;
+            let transport = transport();
+            assert_eq!(status(&transport, address).await.unwrap(), 200);
+
+            tokio::time::pause();
+            tokio::time::sleep(Duration::from_secs(21)).await;
+            tokio::time::resume();
+
+            let limit = Duration::from_secs(5);
+            let answered = tokio::time::timeout(limit, status(&transport, address)).await;
+            assert_eq!(answered.expect("the connection was kept").unwrap(), 200);
         }
     }
 }

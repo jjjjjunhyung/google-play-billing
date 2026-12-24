@@ -75,7 +75,9 @@ pub trait TokenSource: Send + Sync {
     /// says it has not. A source that caches the token would hand it out until
     /// its own clock says so.
     ///
-    /// The refused request fails, and the client does not send it again.
+    /// The refused request fails. Only a fetch is sent again, once, if
+    /// [`fetch_retries`](super::ClientBuilder::fetch_retries) allows it and
+    /// [`access_token`](Self::access_token) then returns another token.
     ///
     /// Requests that ran at the same time carried the same token, and Google
     /// can refuse one of them after the source has got a new token. So drop

@@ -140,6 +140,25 @@
 //!
 //! [authentication]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 //!
+//! # How long a push may take
+//!
+//! Pub/Sub waits 10 seconds for the answer to a push, unless the subscription
+//! sets a longer acknowledgement deadline, and then sends the message again.
+//! The limits of this crate are longer: 30 seconds each for Google's public
+//! keys, for an access token and for a request, and each retry has the last two
+//! again. So put one limit around all that only reads, which is checking the
+//! token, reading the body and fetching the purchase, with
+//! `tokio::time::timeout`, and answer `503` when it runs out. Give the
+//! `PushVerifier` a shorter one of its own, so that it notes that the keys
+//! could not be fetched, and has the pushes after that fail at once for a
+//! while. The [`push_endpoint`] example does both.
+//!
+//! Keep what changes something out of that limit, such as an acknowledgement.
+//! Cut off while it is on its way, it may have been carried out, and you would
+//! not learn of the answer. It has the time limits of the client.
+//!
+//! [`push_endpoint`]: https://github.com/jjjjjunhyung/google-play-billing/blob/main/examples/push_endpoint.rs
+//!
 //! # Pull subscriptions and unwrapped push
 //!
 //! A pull subscriber, or a push subscription with payload unwrapping, receives
