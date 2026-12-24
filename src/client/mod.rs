@@ -371,12 +371,11 @@ impl Client {
     ) -> Result<T, Error> {
         let limit = self.inner.fetch_retries;
         let mut sent_again = 0;
-        let mut renewed_token = None;
+        let mut tokens = AccessTokens::default();
         let mut may_renew_token = !operation.changes_state() && limit > 0;
         loop {
             let traced = trace::Request::new(*operation);
             let (method, url, body) = (method.clone(), url.clone(), body.clone());
-            let mut refused_token = None;
             let exchange = self.exchange(
                 operation,
                 method,
@@ -384,21 +383,20 @@ impl Client {
                 body,
                 secret,
                 &read,
-                renewed_token.take(),
-                &mut refused_token,
+                &mut tokens,
                 &traced,
             );
             let error = match trace::client_request(&traced, exchange).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
-            if let Some(refused) = refused_token {
+            if let Some(refused) = tokens.refused.take() {
                 if !may_renew_token || sent_again >= limit {
                     return Err(error);
                 }
                 may_renew_token = false;
                 match self.access_token().await {
-                    Ok(token) if token != refused => renewed_token = Some(token),
+                    Ok(token) if token != refused => tokens.next = Some(token),
                     // The refusal says more than what kept the source from
                     // giving another token.
                     _ => return Err(error),
@@ -428,9 +426,7 @@ impl Client {
     }
 
     /// Sends a request once, from getting the access token to reading the
-    /// answer, noting its status for `traced`. `token` is the access token to
-    /// send if there is one already. One that Google refuses is left in
-    /// `refused_token`.
+    /// answer, noting its status for `traced`.
     #[allow(clippy::too_many_arguments)]
     async fn exchange<T>(
         &self,
@@ -440,15 +436,17 @@ impl Client {
         body: Option<String>,
         secret: Secret<'_>,
         read: impl Fn(Result<Vec<u8>, Error>, &mut Blotter<'_>) -> Result<T, Error>,
-        token: Option<String>,
-        refused_token: &mut Option<String>,
+        tokens: &mut AccessTokens,
         traced: &trace::Request,
     ) -> Result<T, Error> {
         let inner = &self.inner;
-        let access_token = match token {
+        let access_token = match tokens.next.take() {
             Some(token) => token,
             None => self.access_token().await?,
         };
+        if !tokens.sent.contains(&access_token) {
+            tokens.sent.push(access_token.clone());
+        }
         let request = http_request(operation, method, url, body, &access_token)?;
         // One limit for the head and the body of the response together.
         let ends = deadline(inner.timeout);
@@ -468,7 +466,7 @@ impl Client {
             .await
             .unwrap_or_else(|| Err(too_long()));
         // A server can repeat in its answer what the request carried.
-        let mut blotter = Blotter::for_request(secret, &access_token);
+        let mut blotter = Blotter::for_request(secret, &tokens.sent);
         if head.status.is_success() {
             // Google Play did what was asked. Whether the caller needs the
             // body that came with the status is for `read` to say.
@@ -486,11 +484,23 @@ impl Client {
             );
             if error.refuses_access_token {
                 inner.tokens.discard_access_token(&access_token);
-                *refused_token = Some(access_token);
+                tokens.refused = Some(access_token);
             }
             Err(Error::Api(error))
         }
     }
+}
+
+/// The access tokens of one call, which can send its request several times.
+#[derive(Default)]
+struct AccessTokens {
+    /// The one to send next, if there is one already.
+    next: Option<String>,
+    /// Those sent so far, each once. An answer can repeat an earlier one too,
+    /// such as one that a proxy kept.
+    sent: Vec<String>,
+    /// The one sent last, if Google refused it.
+    refused: Option<String>,
 }
 
 /// When a time limit that starts now runs out. A limit of more than thirty
@@ -688,7 +698,8 @@ impl ClientBuilder {
     /// [`Error::Configuration`] when `gcp_auth` finds no credentials it can
     /// use, also when `GOOGLE_APPLICATION_CREDENTIALS` names another kind of
     /// file, when it cannot set up the HTTPS client it fetches tokens with, and
-    /// when it panics on what a server answers.
+    /// when it panics on what a server answers. In a program built with
+    /// `panic = "abort"`, such a panic ends the program.
     #[cfg(feature = "gcp-auth")]
     pub async fn application_default_credentials(self) -> Result<Self, Error> {
         let source = auth::GcpAuthSource::from_environment()
