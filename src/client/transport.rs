@@ -307,13 +307,15 @@ mod reqwest_transport {
     use http::{Request, Response};
 
     use super::{ResponseBody, Transport, TransportError, TransportFuture};
+    use crate::BoxError;
     use crate::client::{Error, USER_AGENT};
 
     /// The transport a client uses unless it is given another, built on
     /// `reqwest` with `rustls`.
     ///
     /// It follows no redirect and adds no `Referer` header itself, and it
-    /// keeps the URL out of its errors. It sets no time limit of its own: the
+    /// keeps the URL out of its errors, and the text a server sends when it
+    /// closes an HTTP/2 connection. It sets no time limit of its own: the
     /// client's applies.
     ///
     /// Make one to wrap it in a transport of your own, which can log,
@@ -468,13 +470,47 @@ mod reqwest_transport {
     /// Says what kind of failure a request met.
     fn failure(error: reqwest::Error) -> TransportError {
         let (connect, timed_out) = (error.is_connect(), error.is_timeout());
-        let error = error.without_url();
+        let source: BoxError = match reason_to_go_away(&error) {
+            Some(reason) => Box::new(ClosedByServer(reason)),
+            None => Box::new(error.without_url()),
+        };
         match (connect, timed_out) {
-            (true, true) => TransportError::connect_timeout(error),
-            (true, false) => TransportError::connect(error),
-            (false, true) => TransportError::timeout(error),
-            (false, false) => TransportError::new(error),
+            (true, true) => TransportError::connect_timeout(source),
+            (true, false) => TransportError::connect(source),
+            (false, true) => TransportError::timeout(source),
+            (false, false) => TransportError::new(source),
         }
+    }
+
+    /// The server closed the HTTP/2 connection.
+    ///
+    /// This takes the place of the error of `h2`, which shows the text a server
+    /// may send along. That can quote the path of any request on the
+    /// connection, and with it a purchase token, and every request on the
+    /// connection gets the same text.
+    #[derive(Debug)]
+    struct ClosedByServer(h2::Reason);
+
+    impl fmt::Display for ClosedByServer {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "the server closed the connection: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for ClosedByServer {}
+
+    /// Why the server closed the HTTP/2 connection, if `error` came of that.
+    fn reason_to_go_away(error: &reqwest::Error) -> Option<h2::Reason> {
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+        while let Some(error) = next {
+            if let Some(error) = error.downcast_ref::<h2::Error>() {
+                return error
+                    .reason()
+                    .filter(|_| error.is_go_away() && error.is_remote());
+            }
+            next = error.source();
+        }
+        None
     }
 
     #[cfg(test)]
@@ -533,6 +569,83 @@ mod reqwest_transport {
                         is_silent = true;
                         stream.write_all(&ANSWER).await?;
                     }
+                }
+            }
+        }
+
+        /// Starts an HTTP/2 server that closes the connection once `requests`
+        /// requests are on it, and says `text` along with that. If `answers`,
+        /// it sends the head of an answer to each first.
+        async fn server_that_goes_away(
+            requests: usize,
+            text: &'static str,
+            answers: bool,
+        ) -> SocketAddr {
+            const HEADERS: u8 = 1;
+            const GOAWAY: u8 = 7;
+            const ENHANCE_YOUR_CALM: u8 = 11;
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let serve = async move {
+                let (mut stream, _) = listener.accept().await?;
+                stream.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await?;
+                stream.read_exact(&mut [0; 24]).await?;
+                let mut asked = 0;
+                while asked < requests {
+                    let mut head = [0; 9];
+                    stream.read_exact(&mut head).await?;
+                    let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+                    stream.read_exact(&mut vec![0; length as usize]).await?;
+                    if head[3] == HEADERS {
+                        asked += 1;
+                        if answers {
+                            let id = &head[5..];
+                            let answer = [&[0, 0, 1, HEADERS, 4], id, &[0x88]].concat();
+                            stream.write_all(&answer).await?;
+                        }
+                    }
+                }
+                let length = u8::try_from(8 + text.len()).unwrap();
+                let mut frame = vec![0, 0, length, GOAWAY, 0, 0, 0, 0, 0];
+                frame.extend([0, 0, 0, 0, 0, 0, 0, ENHANCE_YOUR_CALM]);
+                frame.extend(text.as_bytes());
+                stream.write_all(&frame).await?;
+                stream.read_to_end(&mut Vec::new()).await
+            };
+            tokio::spawn(serve);
+            address
+        }
+
+        /// Everything an error shows, down to its last source.
+        fn all_text(error: &TransportError) -> String {
+            let mut text = format!("{error} {error:?}");
+            let mut next = std::error::Error::source(error);
+            while let Some(error) = next {
+                text += &format!(" {error} {error:?}");
+                next = error.source();
+            }
+            text
+        }
+
+        #[tokio::test]
+        async fn does_not_repeat_what_a_server_says_that_closes_the_connection() {
+            for answers in [false, true] {
+                let address = server_that_goes_away(2, "/tokens/PURCH4SE", answers).await;
+                let transport = transport();
+                let read = async || {
+                    let request = Request::get(format!("http://{address}/"));
+                    let answer = transport.send(request.body(Vec::new()).unwrap()).await?;
+                    answer.into_body().read().await
+                };
+
+                // Both get to hear what may be about one of them.
+                let (one, other) = tokio::join!(read(), read());
+
+                for error in [one.unwrap_err(), other.unwrap_err()] {
+                    let text = all_text(&error);
+                    assert!(!text.contains("PURCH4SE"), "{answers}: {text}");
+                    assert!(text.contains("ENHANCE_YOUR_CALM"), "{answers}: {text}");
                 }
             }
         }

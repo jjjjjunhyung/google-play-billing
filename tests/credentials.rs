@@ -133,6 +133,30 @@ async fn keeps_its_token_when_the_account_lacks_a_permission() {
 }
 
 #[tokio::test]
+async fn a_token_that_lasts_longer_than_the_clock_counts_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "token-1",
+            "expires_in": u64::MAX,
+            "token_type": "Bearer",
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server);
+
+    // `gcp_auth` panics, and keeps nothing that stops the next request.
+    for _ in 0..2 {
+        let error = fetch(&client).await.unwrap_err();
+        let Error::Auth(cause) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(cause.to_string(), "getting the access token panicked");
+    }
+    assert_eq!(tokens_got(&server).await, 2);
+}
+
+#[tokio::test]
 async fn requests_at_the_same_time_share_one_new_token() {
     let server = google("token-2", not_a_token()).await;
     let client = client(&server);

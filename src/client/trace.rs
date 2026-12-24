@@ -18,29 +18,8 @@ use std::future::Future;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Span};
 
+use super::error::canonical;
 use super::{Error, Operation, TransportError};
-
-/// The canonical codes of `google.rpc.Code`, by the names Google's error
-/// answers give them.
-const CANONICAL_CODES: [&str; 17] = [
-    "OK",
-    "CANCELLED",
-    "UNKNOWN",
-    "INVALID_ARGUMENT",
-    "DEADLINE_EXCEEDED",
-    "NOT_FOUND",
-    "ALREADY_EXISTS",
-    "PERMISSION_DENIED",
-    "UNAUTHENTICATED",
-    "RESOURCE_EXHAUSTED",
-    "FAILED_PRECONDITION",
-    "ABORTED",
-    "OUT_OF_RANGE",
-    "UNIMPLEMENTED",
-    "INTERNAL",
-    "UNAVAILABLE",
-    "DATA_LOSS",
-];
 
 /// The span of one request. It takes the status of the answer as soon as the
 /// head of the answer arrives, so that a request the caller drops while the
@@ -78,7 +57,7 @@ pub(crate) async fn client_request<T>(
         Err(Error::Api(error)) => tracing::debug!(
             parent: span,
             elapsed_ms,
-            status_name = canonical(error.status_name.as_deref()),
+            status_name = canonical(error.status_name.as_deref()).unwrap_or_default(),
             "refused"
         ),
         Err(error) => tracing::debug!(parent: span, elapsed_ms, error = kind(error), "failed"),
@@ -114,13 +93,6 @@ pub(crate) async fn fetch<T>(
 /// to it, which holds only member names this crate knows.
 pub(crate) fn skipped(detail: &str) {
     tracing::warn!(detail, "skipped");
-}
-
-/// The name of a canonical code as this crate spells it, or nothing for a
-/// name that is not one.
-fn canonical(name: Option<&str>) -> &'static str {
-    name.and_then(|name| CANONICAL_CODES.into_iter().find(|&code| code == name))
-        .unwrap_or_default()
 }
 
 /// What kept a request of the client from an answer, in a word.

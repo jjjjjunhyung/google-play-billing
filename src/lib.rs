@@ -115,6 +115,10 @@
 //!   answer, and an event when it ends. Neither holds the URL, a body or a
 //!   token. Also an event at the level `WARN` for each detail that
 //!   `ClientBuilder::skip_unreadable_details` left out. Turns `client` on.
+//!   The crates below `reqwest` have events of their own, with or without this
+//!   feature. Leave those of `h2` at the level `DEBUG` off in production: they
+//!   hold the text a server sends when it closes a connection, which can quote
+//!   the URL of a request, and with it a purchase token.
 //! - `test-util`: the `test_util` module, for the tests of code that uses this
 //!   crate. Turns `client` on.
 //!
@@ -137,6 +141,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+mod clock;
 mod conceal;
 pub mod external_transactions;
 mod json;

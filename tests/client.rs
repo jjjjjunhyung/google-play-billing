@@ -16,7 +16,9 @@ use google_play_billing::external_transactions::{
     ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress, Price,
     RecurringExternalTransaction,
 };
-use google_play_billing::orders::{OrderState, OrdersReviewRefundRequest, RefundPreference};
+use google_play_billing::orders::{
+    ConsumptionUsageEvent, OrderState, OrdersReviewRefundRequest, RefundPreference,
+};
 use google_play_billing::purchases::{
     CancelPlanTransitionRequest, CancellationContext, CancellationType, DeferralContext,
     ExternalAccountIds, PurchaseState, RevocationContext, SchedulePlanTransitionRequest,
@@ -1123,8 +1125,8 @@ async fn tells_an_error_for_a_token_google_play_has_no_purchase_for() {
             "PURCHASE_TOKEN",
             r#"{"error":{"code":404,"message":"Refused.","errors":[{"reason":"notFound"},{"reason":"applicationNotFound"}]}}"#,
         ),
-        // An `ErrorInfo` as well, whose reason the client does not read: it
-        // stands before the type, or next to a number `serde_json` cannot hold.
+        // An `ErrorInfo` as well, with another reason, or with one that the
+        // client does not read: next to a number `serde_json` cannot hold.
         (
             "PURCHASE_TOKEN",
             r#"{"error":{"code":404,"message":"Refused.","errors":[{"reason":"notFound"}],"details":[{"reason":"APPLICATION_NOT_FOUND","@type":"type.googleapis.com/google.rpc.ErrorInfo"}]}}"#,
@@ -2075,6 +2077,93 @@ async fn error_of_an_external_transaction_report_does_not_quote_an_answer_in_ano
         let api = error.as_api_error().expect("an API error");
         assert_eq!((api.status, api.message.as_str()), (400, ""));
         assert!(!all_text(&error).contains("ERN"));
+    }
+}
+
+#[tokio::test]
+async fn error_of_an_acknowledgement_does_not_reveal_who_the_user_is() {
+    // The message repeats the body as it is, and as a JSON string.
+    let answers: [fn(&str) -> String; 2] = [
+        |body| {
+            json!({ "error": { "code": 400, "message": format!("cannot take {body}") } })
+                .to_string()
+        },
+        |body| {
+            let quoted = serde_json::to_string(body).unwrap();
+            json!({ "error": { "code": 400, "message": format!("cannot take {quoted}") } })
+                .to_string()
+        },
+    ];
+    let ids = ExternalAccountIds::new(r#"4CC"OUNT"#).with_obfuscated_profile_id("PR0FILE");
+    let mut request = SubscriptionPurchasesAcknowledgeRequest::new(ids);
+    request.developer_payload = Some("P4YL0AD".to_owned());
+    let acknowledge = async |server: &MockServer| {
+        let client = client_for(server.uri());
+        let subscriptions = client.app(PACKAGE).subscriptions();
+        let acknowledged = subscriptions.acknowledge_with("premium", "PURCH4SE", &request);
+        acknowledged.await.unwrap_err()
+    };
+
+    for answer in answers {
+        let error = acknowledge(&server_quoting_the_request(answer).await).await;
+
+        let message = &error.as_api_error().expect("an API error").message;
+        for stand_in in ["[account ID]", "[profile ID]", "[developer payload]"] {
+            assert!(message.contains(stand_in), "{message}");
+        }
+        let text = all_text(&error);
+        for value in ["OUNT", "PR0FILE", "P4YL0AD"] {
+            assert!(!text.contains(value), "{text}");
+        }
+    }
+
+    let server = server_quoting_the_request(|body| format!("cannot take {body}")).await;
+    let error = acknowledge(&server).await;
+    assert_eq!(error.as_api_error().expect("an API error").message, "");
+}
+
+#[tokio::test]
+async fn error_of_a_refund_review_does_not_reveal_how_the_user_used_the_purchase() {
+    let mut event = ConsumptionUsageEvent::default();
+    event.ip_address = Some("203.0.113.7".to_owned());
+    event.obfuscated_account_id = Some("X7Q".to_owned());
+    let review = OrdersReviewRefundRequest::new("R3FUND", RefundPreference::Decline)
+        .with_consumption_usage_events(vec![event]);
+    for (status_name, kept) in [
+        ("PERMISSION_DENIED", Some("PERMISSION_DENIED")),
+        ("NO_X7Q", None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": {
+                    "code": 403,
+                    "status": status_name,
+                    "message": "203.0.113.7 of X7Q cannot be placed",
+                    "errors": [
+                        { "reason": "invalid_X7Q" },
+                        { "reason": "rateLimitExceeded", "domain": "X7Q", "message": "for X7Q" },
+                    ],
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let error = client_for(server.uri())
+            .app(PACKAGE)
+            .orders()
+            .review_refund("GPA.1111", &review)
+            .await
+            .unwrap_err();
+
+        let api = error.as_api_error().expect("an API error");
+        assert_eq!((api.status, api.message.as_str()), (403, ""));
+        assert_eq!(api.status_name.as_deref(), kept);
+        assert_eq!(api.reasons.len(), 1, "{api:?}");
+        assert_eq!(api.reason(), Some("rateLimitExceeded"));
+        assert!(api.is_retryable());
+        let text = all_text(&error);
+        assert!(!text.contains("X7Q") && !text.contains("203.0"), "{text}");
     }
 }
 
