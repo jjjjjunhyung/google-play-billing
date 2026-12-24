@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   purchase itself. The examples go by it: they went by `needs_acknowledgement`,
   and left such a purchase unconsumed, so that the user could not buy the
   product again.
+- `test_util::PushSigner`, with the features `test-util` and `push-auth`, signs
+  pushes with a key of its own and gives a `PushVerifier` that key in place of
+  Google's. An endpoint can be tested with the check of its pushes turned on.
 
 ### Changed
 
