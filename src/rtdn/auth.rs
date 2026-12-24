@@ -54,8 +54,9 @@ const RENEWAL_TIMEOUT: Duration = Duration::from_secs(3);
 const RENEW_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 /// How long the pushes that need the keys fail at once, after a fetch ran into
-/// the time limit or [`FAILURES_IN_A_ROW`] failed. Each would otherwise wait as
-/// long as that fetch did, or send Google one more request.
+/// the time limit or took this long to fail, or [`FAILURES_IN_A_ROW`] failed.
+/// Each would otherwise wait as long as that fetch did, or send Google one more
+/// request.
 const HOLD_BACK: Duration = Duration::from_secs(10);
 
 /// How many fetches fail before the pushes after them are held back. One that
@@ -93,9 +94,9 @@ const KEEP_BY_DEFAULT: Duration = Duration::from_secs(60 * 60);
 /// waits for three seconds at most, and after a failure another one tries a
 /// minute later.
 ///
-/// Once a fetch that a push needs has run into the time limit, or three in a
-/// row have failed, the pushes of the next ten seconds that need one fail at
-/// once.
+/// Once a fetch that a push needs has run into the time limit or taken ten
+/// seconds to fail, or three in a row have failed, the pushes of the next ten
+/// seconds that need one fail at once.
 ///
 /// Cloning is cheap and the clones share the keys, so build one verifier and
 /// reuse it.
@@ -337,8 +338,9 @@ impl PushVerifier {
                 "fetching them failed seconds ago".into(),
             ));
         }
+        let started = Instant::now();
         let fetched = self.fetch_keys(inner.timeout).await;
-        hold_back.note(fetched.as_ref().err());
+        hold_back.note(fetched.as_ref().err(), started.elapsed());
         let mut cache = lock(&inner.cache);
         cache.fetches += 1;
         cache.last = Some((Instant::now(), fetched.is_ok()));
@@ -578,8 +580,9 @@ impl HoldBack {
         self.until.is_some_and(|until| Instant::now() < until)
     }
 
-    /// Notes how a fetch ended: with `error`, or well.
-    fn note(&mut self, error: Option<&BoxError>) {
+    /// Notes how a fetch that took as long as `took` ended: with `error`, or
+    /// well.
+    fn note(&mut self, error: Option<&BoxError>, took: Duration) {
         let Some(error) = error else {
             *self = Self::default();
             return;
@@ -588,8 +591,11 @@ impl HoldBack {
         let timed_out = error
             .downcast_ref::<TransportError>()
             .is_some_and(TransportError::is_timeout);
+        // A connection given up because it was silent does not always read as
+        // a time that ran out.
+        let was_slow = timed_out || took >= HOLD_BACK;
         self.until =
-            (timed_out || self.failures >= FAILURES_IN_A_ROW).then(|| Instant::now() + HOLD_BACK);
+            (was_slow || self.failures >= FAILURES_IN_A_ROW).then(|| Instant::now() + HOLD_BACK);
     }
 }
 
@@ -1487,6 +1493,19 @@ mod tests {
         tokio::time::advance(HOLD_BACK).await;
         verifier.verify(&push).await.unwrap();
         assert_eq!(server.fetches(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fails_pushes_at_once_after_a_fetch_that_took_long_to_fail() {
+        let server = KeyServer::new();
+        server.google().status = 0;
+        server.google().delay = HOLD_BACK;
+        let verifier = server.verifier();
+        let push = authorization(&claims());
+        for _ in 0..2 {
+            verifier.verify(&push).await.unwrap_err();
+            assert_eq!(server.fetches(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]

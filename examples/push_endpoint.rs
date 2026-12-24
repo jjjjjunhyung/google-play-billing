@@ -15,6 +15,7 @@
 //! ```
 
 use std::env;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -28,6 +29,10 @@ use google_play_billing::rtdn::{DeveloperNotification, Notification, PushEnvelop
 /// The largest body read. A notification takes well under a kilobyte.
 const LARGEST_BODY: usize = 64 * 1024;
 
+/// How long a push may take. Pub/Sub sends it again after 10 seconds, unless
+/// the subscription sets a longer acknowledgement deadline.
+const LONGEST_PUSH: Duration = Duration::from_secs(8);
+
 /// What the requests share. Both are cheap to clone.
 #[derive(Clone)]
 struct App {
@@ -40,6 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let verifier = PushVerifier::builder()
         .audience(env::var("PUSH_AUDIENCE")?)
         .service_account(env::var("PUSH_SERVICE_ACCOUNT")?)
+        // Well below `LONGEST_PUSH`: the verifier has to see a fetch of the
+        // keys fail to hold the next ones back.
+        .timeout(Duration::from_secs(3))
         .build()?;
     let client = Client::builder()
         .service_account_file(env::var("GOOGLE_PLAY_KEY")?)?
@@ -54,7 +62,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Takes one push. An answer with a success status acknowledges it, and any
 /// other answer makes Pub/Sub send it again later.
+///
+/// All of it only reads, so the time limit can cut it off anywhere. Keep what
+/// changes something, such as an acknowledgement, out of the limit.
 async fn push(State(app): State<App>, request: Request) -> StatusCode {
+    tokio::time::timeout(LONGEST_PUSH, answer(&app, request))
+        .await
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn answer(app: &App, request: Request) -> StatusCode {
     let (head, body) = request.into_parts();
     let authorization = head
         .headers

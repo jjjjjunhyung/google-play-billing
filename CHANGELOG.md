@@ -15,6 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and left such a purchase unconsumed, so that the user could not buy the
   product again.
 
+### Changed
+
+- With `ClientBuilder::fetch_retries`, a fetch whose access token Google refuses
+  is sent again once, if the `TokenSource` then gives another token. It failed
+  at once before.
+- The transport of the `reqwest` feature pings the server on an HTTP/2 connection
+  that has been silent for 10 seconds, and gives the connection up if the answer
+  takes another 10. Requests, retries too, went on running into their time limit
+  on a dead connection. A transport made with `ReqwestTransport::from_builder`
+  does as its builder says.
+- After a fetch of Google's keys that took 10 seconds to fail, a `PushVerifier`
+  fetches none for the next 10 seconds, as it did after one that ran into the
+  time limit. Pushes that need a fetch fail at once until then.
+- The documentation of `rtdn` and the `push_endpoint` example say how to answer
+  a push before Pub/Sub sends it again.
+
 ### Fixed
 
 - A subscription without an order gives access. Google Play makes no order for a
