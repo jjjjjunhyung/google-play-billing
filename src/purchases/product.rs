@@ -77,7 +77,11 @@ impl ProductPurchaseV2 {
     /// Whether the payment completed.
     ///
     /// Google's guidance is to give the user the product only in this state,
-    /// not while the purchase is pending.
+    /// not while the purchase is pending. A purchase that was refunded as a whole
+    /// is not in it any more: take back what you gave for it, unless you made the
+    /// refund and let the user keep it. After a refund in part it stays in this
+    /// state, with fewer left. See
+    /// [Giving a one-time product](crate::purchases#giving-a-one-time-product).
     ///
     /// A purchase stays in this state once it is acknowledged or consumed, so
     /// this does not tell whether the user has the product already. Record
@@ -96,8 +100,9 @@ impl ProductPurchaseV2 {
     ///     items
     ///         .filter_map(|item| {
     ///             let offer = item.product_offer_details.as_ref();
-    ///             let quantity = offer.and_then(|offer| offer.quantity).unwrap_or(1);
-    ///             Some((item.product_id.as_deref()?, quantity))
+    ///             // After a refund of some of them, fewer than were bought.
+    ///             let left = offer.and_then(|offer| offer.refundable_quantity.or(offer.quantity));
+    ///             Some((item.product_id.as_deref()?, left.unwrap_or(1)))
     ///         })
     ///         .collect()
     /// }
@@ -246,19 +251,22 @@ pub struct ProductOfferDetails {
     pub offer_tags: Vec<String>,
     /// Quantity that was purchased. It can be more than one if the Play
     /// Console lets users buy several of the product at once: give the user
-    /// that many.
+    /// that many, or as many as
+    /// [`refundable_quantity`](Self::refundable_quantity) says are left.
     ///
     /// Google does not say here what an absent quantity means. For the older
     /// `purchases.products.get` it says that the quantity is then 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quantity: Option<i32>,
-    /// Quantity that has not been refunded.
+    /// Quantity that has not been refunded. After a refund of some of a
+    /// multi-quantity purchase, the user keeps this many.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refundable_quantity: Option<i32>,
     /// Whether the item has been consumed.
     #[serde(skip_serializing_if = "is_default")]
     pub consumption_state: ConsumptionState,
-    /// Present only for a rental.
+    /// Present only for a rental, which gives the user the product for a time:
+    /// see [`RentOfferDetails`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rent_offer_details: Option<RentOfferDetails>,
     /// Present only for a preorder.
@@ -279,6 +287,18 @@ string_enum! {
 }
 
 /// Marks a rental.
+///
+/// The purchase does not say when the rental ends. Work it out from the periods
+/// you set for the purchase option that
+/// [`purchase_option_id`](ProductOfferDetails::purchase_option_id) names: the
+/// rental period starts at the
+/// [`purchase_completion_time`](ProductPurchaseV2::purchase_completion_time), and
+/// an expiration period, if you set one, when the user first uses the product.
+/// The rental ends with the one that is over first.
+///
+/// `ClientBuilder::skip_unreadable_details` of the client can leave the completion
+/// time out. Do not give a rental without it: look at the answer as Google sent
+/// it, with `Call::raw`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RentOfferDetails {}

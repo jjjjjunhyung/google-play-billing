@@ -3,7 +3,8 @@
 //! No notification tells of a refund made with `orders().refund(..)`, and it is
 //! not on the list of voided purchases either: only the order says so. The
 //! notification of any other refund can get lost. So a backend asks for the
-//! orders on its records from time to time.
+//! orders on its records from time to time: often for the recent ones, and now
+//! and then for the older ones, as an order can be refunded for three years.
 //!
 //! This only reads. It takes the order IDs from the standard input, one a line,
 //! and prints what there is to record. Run it with the key of a service account
@@ -15,7 +16,7 @@
 //! cargo run --example reconcile_orders < order-ids.txt
 //! ```
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::{env, io};
 
 use google_play_billing::client::{App, Client, Error, VoidedPurchasesQuery};
@@ -33,31 +34,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let package_name = env::var("PACKAGE_NAME")?;
     let app = client.app(&package_name);
 
-    let voided = voided_purchases(app).await?;
+    // All of the list, also what the input does not name: an order can be missing
+    // from the records it was made from.
+    for entry in voided_purchases(app).await? {
+        let order_id = entry.order_id.unwrap_or("no order ID".to_owned());
+        let time = entry
+            .voided_time
+            .map_or("an unknown time".to_owned(), |time| time.to_string());
+        // Fetch the purchase by `entry.purchase_token`, and take back what the
+        // user has from it beyond what it still gives.
+        match entry.voided_quantity {
+            Some(quantity) => println!("{order_id}: voided {quantity} at {time}"),
+            None => println!("{order_id}: voided at {time}"),
+        }
+    }
+    // Also those on the list: it can have a refund of some of the items, and not
+    // the later one of the rest.
     for order in fetch(app, &order_ids).await? {
         let order_id = order.order_id.unwrap_or_default();
-        if let Some(entries) = voided.get(&order_id) {
-            // Take back what each entry says, unless you did so before. An order
-            // can have several, so record when it was voided and not only that.
-            for entry in entries {
-                let time = entry
-                    .voided_time
-                    .map_or("an unknown time".to_owned(), |time| time.to_string());
-                match entry.voided_quantity {
-                    // That many of the items of the order.
-                    Some(quantity) => {
-                        println!("{order_id}: {}, voided {quantity} at {time}", order.state);
-                    }
-                    // What is left of what the order gave the user.
-                    None => println!("{order_id}: {}, voided at {time}", order.state),
-                }
-            }
-        } else if matches!(
+        if matches!(
             order.state,
             OrderState::Refunded | OrderState::PartiallyRefunded
         ) {
             // The money went back, or a part of it. Fetch the purchase of a
-            // subscription to see whether it goes on.
+            // subscription to see whether it goes on. That of a one-time product
+            // reads as cancelled, also if you let the user keep the product.
             println!("{order_id}: {}", order.state);
         }
     }
@@ -65,22 +66,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// The purchases that were voided in the last 30 days, which is how long Google
-/// Play lists them, by the ID of their order.
-async fn voided_purchases(app: App<'_>) -> Result<HashMap<String, Vec<VoidedPurchase>>, Error> {
+/// Play lists them.
+async fn voided_purchases(app: App<'_>) -> Result<Vec<VoidedPurchase>, Error> {
     let query = VoidedPurchasesQuery::new()
         .with_subscriptions()
         .with_quantity_based_partial_refunds();
-    let mut by_order: HashMap<_, Vec<_>> = HashMap::new();
+    let mut voided = Vec::new();
     let mut pages = app.voided_purchases().pages(&query);
     while let Some(page) = pages.next_page().await? {
-        for purchase in page.voided_purchases {
-            let Some(order_id) = purchase.order_id.clone() else {
-                continue;
-            };
-            by_order.entry(order_id).or_default().push(purchase);
-        }
+        voided.extend(page.voided_purchases);
     }
-    Ok(by_order)
+    Ok(voided)
 }
 
 /// Fetches those of the orders that Google Play has.
