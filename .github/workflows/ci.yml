@@ -145,39 +145,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Compares the public API with the latest release on crates.io. Within
-      # 0.3 a release only adds, as the Status section of the README says.
+      # 1.x a release only adds, as the Status section of the README says. What
+      # may change follows from the version in Cargo.toml.
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
-        with:
-          release-type: minor
       # The run above sees the API only with every feature on. Each feature on
       # its own, and none, catch an item that moves behind another feature.
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
-          release-type: minor
           feature-group: only-explicit-features
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
-          release-type: minor
           feature-group: only-explicit-features
           features: client
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
-          release-type: minor
           feature-group: only-explicit-features
           features: reqwest
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
-          release-type: minor
           feature-group: only-explicit-features
           features: gcp-auth
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
-          release-type: minor
           feature-group: only-explicit-features
           features: push-auth
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
-          release-type: minor
           feature-group: only-explicit-features
           features: test-util
 
