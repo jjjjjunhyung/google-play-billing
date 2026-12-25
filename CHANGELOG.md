@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Code written for 0.3.1 builds without a change. It was tried with promo codes
+for a test app: two gave a one-time product, and one a subscription.
+
 ### Added
 
 - `ProductPurchaseV2::needs_consumption` tells whether a product that can be
