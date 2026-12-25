@@ -66,6 +66,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 # To watch what reqwest logs about its connections.
 log = { version = "0.4.21", features = ["std"] }
 tokio = { version = "1.47", features = ["macros", "net", "rt-multi-thread", "test-util", "time"] }
+# A server whose certificate no system trusts.
+tokio-rustls = { version = "0.26.5", default-features = false }
 # To read the spans and events of the `tracing` feature.
 tracing-subscriber = { version = "0.3.18", default-features = false, features = ["fmt", "registry", "std"] }
 wiremock = "0.6"

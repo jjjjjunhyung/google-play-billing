@@ -299,7 +299,7 @@ impl std::error::Error for TransportError {
 }
 
 #[cfg(feature = "reqwest")]
-pub use reqwest_transport::ReqwestTransport;
+pub use reqwest_transport::{ReqwestTransport, ReqwestTransportBuilder};
 
 #[cfg(feature = "reqwest")]
 mod reqwest_transport {
@@ -307,22 +307,24 @@ mod reqwest_transport {
     use std::time::Duration;
 
     use http::{Request, Response};
+    use url::Url;
 
     use super::{ResponseBody, Transport, TransportError, TransportFuture};
     use crate::BoxError;
-    use crate::client::{Error, USER_AGENT};
+    use crate::client::{Error, LONGEST_LIMIT, USER_AGENT};
 
     /// The transport a client uses unless it is given another, built on
     /// `reqwest` with `rustls`.
     ///
     /// It follows no redirect and adds no `Referer` header itself, and it
     /// keeps the URL out of its errors, and the text a server sends when it
-    /// closes an HTTP/2 connection. It sets no time limit of its own: the
-    /// client's applies.
+    /// closes an HTTP/2 connection. It sets no time limit of its own unless it
+    /// is told to: the client's applies.
     ///
-    /// Make one to wrap it in a transport of your own, which can log,
-    /// measure or retry the requests and leave the sending to this one. See
-    /// [`Transport`] for an example.
+    /// Make one to give it a proxy or certificates of your own, with
+    /// [`builder`](Self::builder), or to wrap it in a transport of your own,
+    /// which can log, measure or retry the requests and leave the sending to
+    /// this one. See [`Transport`] for an example.
     pub struct ReqwestTransport(reqwest::Client);
 
     impl ReqwestTransport {
@@ -342,95 +344,234 @@ mod reqwest_transport {
         /// new connection. With a
         /// [`timeout`](crate::client::ClientBuilder::timeout) shorter than
         /// these 20 seconds, requests can run into it on the dead connection
-        /// until then, each retry too. A transport made
-        /// [`from_builder`](Self::from_builder) can ping sooner.
+        /// until then, each retry too. The [`builder`](Self::builder) can have
+        /// it ping sooner.
         ///
         /// # Errors
         ///
         /// [`Error::Configuration`] if `reqwest` cannot set up its TLS.
         pub fn new() -> Result<Self, Error> {
-            build(guarded(default_builder()))
+            Self::builder().build()
         }
 
-        /// Makes the transport from a `reqwest` client builder set up the way
-        /// you need: a proxy, the pool of connections, TLS. The `gcp-auth`
-        /// feature does not ask for access tokens through that proxy: see
-        /// [Credentials](crate::client#credentials).
-        ///
-        /// Whatever the builder says, the transport
-        ///
-        /// - follows no redirect, so that the purchase token in the path of a
-        ///   request stays with Google;
-        /// - logs no bytes of its connections, which carry the tokens of the
-        ///   requests (`connection_verbose` stays off);
-        /// - sends each request once. A retry policy of the builder could
-        ///   refund an order twice, and could turn a request that was sent
-        ///   and lost into one that reads as never sent
-        ///   ([`TransportError::is_connect`]).
-        ///
-        /// The other settings of the builder stay as they are. Headers it adds
-        /// to every request go out as they are, so put no token among them.
-        /// Its user agent is the one `reqwest` sends with the `CONNECT`
-        /// request to an HTTPS proxy, while the requests themselves carry the
-        /// user agent of this crate.
-        ///
-        /// The builder is one of `reqwest` 0.13, which
-        /// [`client::reqwest`](crate::client::reqwest) re-exports.
+        /// Starts building a transport like the one [`new`](Self::new) makes,
+        /// with settings of your own.
         ///
         /// ```no_run
         /// use std::time::Duration;
         ///
-        /// use google_play_billing::client::{ReqwestTransport, reqwest};
+        /// use google_play_billing::client::{Client, Error, ReqwestTransport, StaticToken};
         ///
-        /// # fn transport() -> Result<ReqwestTransport, google_play_billing::client::Error> {
-        /// let transport = ReqwestTransport::from_builder(
-        ///     reqwest::Client::builder()
-        ///         .connect_timeout(Duration::from_secs(2))
-        ///         // A builder pings only if told to.
-        ///         .http2_keep_alive_interval(Duration::from_secs(4))
-        ///         .http2_keep_alive_timeout(Duration::from_secs(2))
-        ///         .http2_keep_alive_while_idle(true),
-        /// )?;
-        /// # Ok(transport)
+        /// # fn client(access_token: &str) -> Result<Client, Error> {
+        /// let transport = ReqwestTransport::builder()
+        ///     .proxy("http://proxy.example.com:3128")
+        ///     .connect_timeout(Duration::from_secs(2))
+        ///     .build()?;
+        /// let client = Client::with_transport(transport)
+        ///     .token_source(StaticToken::new(access_token))
+        ///     .build()?;
+        /// # Ok(client)
         /// # }
         /// ```
-        ///
-        /// # Errors
-        ///
-        /// [`Error::Configuration`] if `reqwest` cannot build the client, for
-        /// example when it cannot set up its TLS.
-        pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
-            build(guarded(builder).retry(reqwest::retry::never()))
+        pub fn builder() -> ReqwestTransportBuilder {
+            const SILENCE: Duration = Duration::from_secs(10);
+            ReqwestTransportBuilder {
+                connect_timeout: None,
+                keep_alive_interval: SILENCE,
+                keep_alive_timeout: SILENCE,
+                proxy: None,
+                root_certificates: Vec::new(),
+            }
         }
     }
 
-    /// What a transport is made from unless the caller brings a builder.
-    fn default_builder() -> reqwest::ClientBuilder {
-        const SILENCE: Duration = Duration::from_secs(10);
-        reqwest::Client::builder()
-            // It goes with the CONNECT request to an HTTPS proxy too, which
-            // does not carry the headers of the request.
-            .user_agent(USER_AGENT)
-            .http2_keep_alive_interval(SILENCE)
-            .http2_keep_alive_timeout(SILENCE)
-            // Without this, a new connection whose first request gets no
-            // answer at all is not pinged either.
-            .http2_keep_alive_while_idle(true)
+    /// Builds a [`ReqwestTransport`].
+    ///
+    /// For what cannot be set here, such as a SOCKS proxy or a client
+    /// certificate, write a [`Transport`] around an HTTP client of your own.
+    pub struct ReqwestTransportBuilder {
+        connect_timeout: Option<Duration>,
+        keep_alive_interval: Duration,
+        keep_alive_timeout: Duration,
+        proxy: Option<String>,
+        root_certificates: Vec<Vec<u8>>,
     }
 
-    /// Settings that keep the tokens of a request where they belong.
-    fn guarded(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-        builder
-            // A redirect would carry the request path, and with it the
-            // purchase token, to another server in the Referer header.
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            // The bytes of a connection hold the purchase token, the access
-            // token and the body of a refund review.
-            .connection_verbose(false)
+    impl ReqwestTransportBuilder {
+        /// Gives up on a connection that is not made in `timeout`, from the
+        /// lookup of the host to the end of the TLS handshake. Without it only
+        /// the [time limit](crate::client::ClientBuilder::timeout) of the
+        /// client ends the wait. A limit of more than thirty years is no limit.
+        ///
+        /// A request that fails this way was not sent, and
+        /// [`Error::is_connect`] says so. It does not if the time limit of the
+        /// client ends the wait.
+        pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+            self.connect_timeout = Some(timeout);
+            self
+        }
+
+        /// Pings the server on an HTTP/2 connection that has been silent for
+        /// `interval`, to find out whether it still works. It is 10 seconds
+        /// unless you set it. With more than thirty years, such as
+        /// [`Duration::MAX`], there are no pings.
+        pub fn http2_keep_alive_interval(mut self, interval: Duration) -> Self {
+            self.keep_alive_interval = interval;
+            self
+        }
+
+        /// Gives up an HTTP/2 connection if the answer to a ping takes longer
+        /// than `timeout`. It is 10 seconds unless you set it, and thirty years
+        /// at most.
+        pub fn http2_keep_alive_timeout(mut self, timeout: Duration) -> Self {
+            self.keep_alive_timeout = timeout;
+            self
+        }
+
+        /// Sends every request through the HTTP proxy at `url`, such as
+        /// `http://user:password@proxy.example.com:3128`. As in any URL, the
+        /// user name and the password are percent-encoded.
+        ///
+        /// It takes the place of the proxy that the environment names, such as
+        /// in `HTTPS_PROXY`, which the transport uses otherwise. `NO_PROXY`
+        /// makes no exception to it. The `gcp-auth` feature does not ask for
+        /// access tokens through it: see
+        /// [Credentials](crate::client#credentials).
+        pub fn proxy(mut self, url: impl Into<String>) -> Self {
+            self.proxy = Some(url.into());
+            self
+        }
+
+        /// Trusts the certificates in `pem` too, beside those of the system:
+        /// that of a proxy that opens TLS connections, or a bundle of them for
+        /// a container that has none. A line that starts with `#` is a comment.
+        /// Call it again to add more.
+        ///
+        /// The `gcp-auth` feature does not ask for access tokens with them:
+        /// see [Credentials](crate::client#credentials).
+        pub fn root_certificates_pem(mut self, pem: impl Into<Vec<u8>>) -> Self {
+            self.root_certificates.push(pem.into());
+            self
+        }
+
+        /// Makes the transport, with a pool of connections of its own.
+        ///
+        /// # Errors
+        ///
+        /// [`Error::Configuration`] if
+        ///
+        /// - the URL of the proxy does not use `http` or `https`, names no
+        ///   usable host, or has a path, a query or a fragment;
+        /// - a text given as certificates holds none, or one that cannot be
+        ///   read;
+        /// - one of the times is zero;
+        /// - `reqwest` cannot set up its TLS.
+        pub fn build(self) -> Result<ReqwestTransport, Error> {
+            finish(self.settings()?)
+        }
+
+        /// The settings as `reqwest` takes them.
+        fn settings(self) -> Result<reqwest::ClientBuilder, Error> {
+            let times = [self.keep_alive_interval, self.keep_alive_timeout];
+            if times
+                .iter()
+                .chain(&self.connect_timeout)
+                .any(Duration::is_zero)
+            {
+                return Err(Error::Configuration(
+                    "a time that was set for the transport is zero".into(),
+                ));
+            }
+            let can_be_kept = |time: &Duration| *time <= LONGEST_LIMIT;
+            let mut builder = reqwest::Client::builder()
+                // Any crate can turn on the `native-tls` feature of `reqwest`,
+                // which would take over otherwise.
+                .tls_backend_rustls()
+                // It goes with the CONNECT request to an HTTPS proxy too, which
+                // does not carry the headers of the request.
+                .user_agent(USER_AGENT)
+                // A redirect would carry the request path, and with it the
+                // purchase token, to another server in the Referer header.
+                .redirect(reqwest::redirect::Policy::none())
+                .referer(false)
+                .http2_keep_alive_interval(Some(self.keep_alive_interval).filter(can_be_kept))
+                .http2_keep_alive_timeout(self.keep_alive_timeout.min(LONGEST_LIMIT))
+                // Without this, a new connection whose first request gets no
+                // answer at all is not pinged either.
+                .http2_keep_alive_while_idle(true);
+            if let Some(timeout) = self.connect_timeout.filter(can_be_kept) {
+                builder = builder.connect_timeout(timeout);
+            }
+            if let Some(url) = &self.proxy {
+                builder = builder.proxy(proxy(url)?);
+            }
+            for pem in &self.root_certificates {
+                builder = builder.tls_certs_merge(certificates(pem)?);
+            }
+            Ok(builder)
+        }
     }
 
-    fn build(builder: reqwest::ClientBuilder) -> Result<ReqwestTransport, Error> {
+    impl fmt::Debug for ReqwestTransportBuilder {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter
+                .debug_struct("ReqwestTransportBuilder")
+                .field("connect_timeout", &self.connect_timeout)
+                .field("http2_keep_alive_interval", &self.keep_alive_interval)
+                .field("http2_keep_alive_timeout", &self.keep_alive_timeout)
+                // Its URL can hold a password.
+                .field("proxy", &self.proxy.is_some())
+                .finish_non_exhaustive()
+        }
+    }
+
+    /// The proxy at `url`. `reqwest` passes over a URL that it cannot use and
+    /// connects without a proxy, so such a URL is refused here.
+    fn proxy(url: &str) -> Result<reqwest::Proxy, Error> {
+        let refused = |why: &str| Error::Configuration(format!("the proxy URL {why}").into());
+        // The error of the parser does not quote the URL.
+        let url = Url::parse(url).map_err(|error| refused(&format!("is unusable: {error}")))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(refused("must use http or https"));
+        }
+        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+            return Err(refused("must not have a path, a query or a fragment"));
+        }
+        if url.as_str().parse::<http::Uri>().is_err() {
+            return Err(refused("names a host that cannot be used"));
+        }
+        reqwest::Proxy::all(url).map_err(|error| Error::Configuration(error.without_url().into()))
+    }
+
+    /// The certificates in `pem`, of which there has to be one at least.
+    /// `reqwest` passes over one whose markers do not start a line, as when
+    /// two files were joined without a line break, so each line with a marker
+    /// is counted here. Only a comment may hold one that starts nothing.
+    fn certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>, Error> {
+        const MARKER: &[u8] = b"CERTIFICATE-----";
+        let certificates = reqwest::Certificate::from_pem_bundle(pem)
+            .map_err(|error| Error::Configuration(error.into()))?;
+        let markers = pem
+            .split(|byte| matches!(byte, b'\n' | b'\r'))
+            .filter(|line| !line.starts_with(b"#"))
+            .filter(|line| line.windows(MARKER.len()).any(|text| text == MARKER));
+        if markers.count() != 2 * certificates.len() {
+            return Err(Error::Configuration(
+                "a root certificate cannot be read: it has to stand between \
+                 the lines -----BEGIN CERTIFICATE----- and \
+                 -----END CERTIFICATE-----"
+                    .into(),
+            ));
+        }
+        if certificates.is_empty() {
+            return Err(Error::Configuration(
+                "the PEM text of the root certificates holds none".into(),
+            ));
+        }
+        Ok(certificates)
+    }
+
+    fn finish(builder: reqwest::ClientBuilder) -> Result<ReqwestTransport, Error> {
         let client = builder
             .build()
             .map_err(|error| Error::Configuration(error.into()))?;
@@ -526,19 +667,25 @@ mod reqwest_transport {
 
         use super::*;
 
+        /// What a server got on its connections.
+        #[derive(Default)]
+        struct Heard {
+            request: Notify,
+            ping: Notify,
+        }
+
         /// Starts an HTTP/2 server that answers the first request of a
         /// connection, and then takes in what comes without a word. On its
         /// first `mute` connections it does not answer that one either.
-        /// `asked` hears of each request.
-        async fn server_that_falls_silent(mute: usize, asked: &Arc<Notify>) -> SocketAddr {
-            let asked = Arc::clone(asked);
+        async fn server_that_falls_silent(mute: usize, heard: &Arc<Heard>) -> SocketAddr {
+            let heard = Arc::clone(heard);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             tokio::spawn(async move {
                 let mut connections = 0;
                 while let Ok((stream, _)) = listener.accept().await {
                     connections += 1;
-                    tokio::spawn(serve(stream, connections <= mute, Arc::clone(&asked)));
+                    tokio::spawn(serve(stream, connections <= mute, Arc::clone(&heard)));
                 }
             });
             address
@@ -547,9 +694,10 @@ mod reqwest_transport {
         async fn serve(
             mut stream: TcpStream,
             is_mute: bool,
-            asked: Arc<Notify>,
+            heard: Arc<Heard>,
         ) -> std::io::Result<()> {
             const HEADERS: u8 = 1;
+            const PING: u8 = 6;
             const EMPTY_SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
             // The end of the headers and of the first stream. The one byte of
             // the headers says `:status: 200`.
@@ -565,8 +713,11 @@ mod reqwest_transport {
                 let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
                 let mut payload = vec![0; length as usize];
                 stream.read_exact(&mut payload).await?;
+                if head[3] == PING {
+                    heard.ping.notify_one();
+                }
                 if head[3] == HEADERS {
-                    asked.notify_one();
+                    heard.request.notify_one();
                     if !is_silent {
                         is_silent = true;
                         stream.write_all(&ANSWER).await?;
@@ -663,31 +814,166 @@ mod reqwest_transport {
         }
 
         fn transport() -> ReqwestTransport {
-            let builder = default_builder().http2_prior_knowledge().no_proxy();
-            build(guarded(builder)).unwrap()
+            without_tls(ReqwestTransport::builder())
+        }
+
+        /// Has the transport speak HTTP/2 to a server without TLS.
+        fn without_tls(builder: ReqwestTransportBuilder) -> ReqwestTransport {
+            let settings = builder.settings().unwrap();
+            finish(settings.http2_prior_knowledge().no_proxy()).unwrap()
+        }
+
+        /// The error of a request that gets no answer, if it fails within
+        /// `seconds`. The clock runs ahead once the request is on its way.
+        async fn failure_within(
+            seconds: u64,
+            transport: &ReqwestTransport,
+            address: SocketAddr,
+            heard: &Heard,
+        ) -> Option<TransportError> {
+            let waits = async {
+                heard.request.notified().await;
+                tokio::time::pause();
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            };
+            let failure = tokio::select! {
+                answer = status(transport, address) => Some(answer.unwrap_err()),
+                () = waits => None,
+            };
+            tokio::time::resume();
+            failure
         }
 
         #[tokio::test]
         async fn gives_up_a_connection_that_does_not_answer() {
-            let asked = Arc::new(Notify::new());
-            let address = server_that_falls_silent(1, &asked).await;
-            let transport = transport();
+            let sooner = ReqwestTransport::builder()
+                .http2_keep_alive_interval(Duration::from_secs(4))
+                .http2_keep_alive_timeout(Duration::from_secs(2));
 
-            // The clock may only run ahead once the request is on its way.
-            let waits = async {
-                asked.notified().await;
-                tokio::time::pause();
-                tokio::time::sleep(Duration::from_secs(21)).await;
-            };
-            let error = tokio::select! {
-                answer = status(&transport, address) => answer.unwrap_err(),
-                () = waits => panic!("the connection was kept"),
-            };
-            tokio::time::resume();
+            for (builder, seconds) in [(ReqwestTransport::builder(), 21), (sooner, 7)] {
+                let heard = Arc::default();
+                let address = server_that_falls_silent(1, &heard).await;
+                let transport = without_tls(builder);
 
-            assert!(!error.is_connect(), "{error:?}");
-            // On a new connection.
-            assert_eq!(status(&transport, address).await.unwrap(), 200);
+                let error = failure_within(seconds, &transport, address, &heard)
+                    .await
+                    .expect("the connection was kept");
+
+                assert!(!error.is_connect(), "{error:?}");
+                // On a new connection.
+                assert_eq!(status(&transport, address).await.unwrap(), 200);
+            }
+        }
+
+        #[tokio::test]
+        async fn keeps_a_silent_connection_if_told_to() {
+            for builder in [
+                ReqwestTransport::builder().http2_keep_alive_interval(Duration::MAX),
+                ReqwestTransport::builder().http2_keep_alive_timeout(Duration::MAX),
+            ] {
+                let heard = Arc::default();
+                let address = server_that_falls_silent(1, &heard).await;
+                let transport = without_tls(builder.connect_timeout(Duration::MAX));
+
+                let failure = failure_within(60, &transport, address, &heard).await;
+
+                assert!(failure.is_none(), "{failure:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn pings_sooner_if_told_to() {
+            let heard = Arc::default();
+            let address = server_that_falls_silent(1, &heard).await;
+            let builder = ReqwestTransport::builder();
+            let transport =
+                without_tls(builder.http2_keep_alive_interval(Duration::from_millis(20)));
+            let limit = Duration::from_secs(5);
+
+            tokio::select! {
+                answer = status(&transport, address) => panic!("{answer:?}"),
+                pinged = tokio::time::timeout(limit, heard.ping.notified()) => {
+                    pinged.expect("the server was not pinged");
+                }
+            }
+        }
+
+        /// The status the server at `address` answers a request with over TLS.
+        async fn status_over_tls(
+            builder: ReqwestTransportBuilder,
+            address: SocketAddr,
+        ) -> Result<u16, TransportError> {
+            let transport = finish(builder.settings().unwrap().no_proxy()).unwrap();
+            let request = Request::get(format!("https://{address}/"));
+            let answer = transport.send(request.body(Vec::new()).unwrap()).await?;
+            Ok(answer.status().as_u16())
+        }
+
+        #[tokio::test]
+        async fn gives_up_on_a_connection_that_is_not_made_in_time() {
+            // Takes connections and never says a word, so TLS does not get
+            // started.
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let builder = ReqwestTransport::builder().connect_timeout(Duration::from_millis(50));
+
+            let limit = Duration::from_secs(5);
+            let answer = tokio::time::timeout(limit, status_over_tls(builder, address)).await;
+
+            let error = answer.expect("it went on waiting").unwrap_err();
+            assert!(error.is_connect(), "{error:?}");
+            assert!(error.is_timeout(), "{error:?}");
+        }
+
+        /// Signed the certificate of [`server_behind_tls`]. Both were made for
+        /// this test, and the key of this one was thrown away.
+        const ROOT_CERTIFICATE: &str = include_str!("../../tests/certificates/root.pem");
+
+        /// Starts a server that answers each request with a 200, behind TLS.
+        async fn server_behind_tls() -> SocketAddr {
+            use tokio_rustls::rustls::ServerConfig;
+            use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+            use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+            let certificate = include_bytes!("../../tests/certificates/server.pem");
+            let key = include_bytes!("../../tests/certificates/server.key");
+            let config = ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from_pem_slice(certificate).unwrap()],
+                    PrivateKeyDer::from_pem_slice(key).unwrap(),
+                )
+                .unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    // A client that does not trust the certificate ends it here.
+                    if let Ok(mut stream) = acceptor.accept(stream).await {
+                        let _ = stream.read(&mut [0; 1024]).await;
+                        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                        let _ = stream.write_all(answer).await;
+                    }
+                }
+            });
+            address
+        }
+
+        #[tokio::test]
+        async fn trusts_the_root_certificates_it_was_given() {
+            let address = server_behind_tls().await;
+            let bundle = format!(
+                "# Each ends with -----END CERTIFICATE-----\n{ROOT_CERTIFICATE}{ROOT_CERTIFICATE}"
+            );
+            let trusting = ReqwestTransport::builder().root_certificates_pem(bundle);
+
+            let refused = status_over_tls(ReqwestTransport::builder(), address).await;
+            let answered = status_over_tls(trusting, address).await;
+
+            let error = refused.unwrap_err();
+            assert!(error.is_connect(), "{error:?}");
+            assert_eq!(answered.unwrap(), 200);
         }
 
         #[tokio::test]

@@ -444,6 +444,7 @@ dependencies = [
  "serde_path_to_error",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "url",
