@@ -856,8 +856,8 @@ pub struct SubscriptionItemPriceChangeDetails {
     #[serde(skip_serializing_if = "is_default")]
     pub price_change_state: PriceChangeState,
     /// The renewal at which the new price starts to apply. It can move later,
-    /// for example because of a pause. Present until the change takes effect
-    /// or the subscription is cancelled.
+    /// for example because of a pause or a deferral. Present until the change
+    /// takes effect or is cancelled, or the subscription is cancelled.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "crate::serde_util::google_datetime"
@@ -893,11 +893,12 @@ string_enum! {
         /// Applied: the user is charged the new price. It came too where that
         /// payment was declined and the grace period began.
         Applied => "APPLIED",
-        /// The price change was cancelled, and the user goes on paying the old
-        /// price. It came once the base plan had its old price back and that
-        /// was applied to existing subscribers. When the subscription was
-        /// cancelled, revoked or replaced, the change stayed in the state it
-        /// was in.
+        /// The price change was cancelled. It came once the base plan had its
+        /// old price back and that was applied to existing subscribers, and
+        /// the subscription then renewed at the old price. Google's guide says
+        /// that another price change cancels one in progress too, and takes
+        /// its place at once. When the subscription was cancelled, revoked or
+        /// replaced, the change stayed in the state it was in.
         Canceled => "CANCELED",
     }
 }
