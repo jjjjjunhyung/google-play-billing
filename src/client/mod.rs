@@ -761,7 +761,9 @@ impl ClientBuilder {
     /// When Google refuses the access token, the client asks the
     /// [`TokenSource`] for another. If it gives one, the fetch is sent again
     /// with it, without a wait. That happens once for each call and counts as
-    /// one of the `times`.
+    /// one of the `times`. If it gives none, because it fails or takes too long
+    /// or has only the refused one, the refusal comes back: a `401`, and not the
+    /// [`Error::Auth`] of the source.
     ///
     /// Each try has the whole [`timeout`](Self::timeout), and its access token
     /// the whole [`token_timeout`](Self::token_timeout). So with
@@ -2031,23 +2033,19 @@ impl<'a> VoidedPurchases<'a> {
     /// let mut pages = app.voided_purchases().pages(&query);
     /// while let Some(page) = pages.next_page().await? {
     ///     for voided in &page.voided_purchases {
-    ///         match voided.voided_quantity {
-    ///             // That many items of the order `voided.order_id` were
-    ///             // refunded. Take them back once, and record that in the
-    ///             // same transaction: taking them back again on a later
-    ///             // run would take too many. An order can have several
-    ///             // such refunds, so its ID alone does not tell whether
-    ///             // an entry was handled before.
-    ///             Some(_quantity) => {}
-    ///             // The order is void as a whole: take back what is left
-    ///             // of what it gave the user.
-    ///             None => {}
-    ///         }
+    ///         // Fetch the purchase by `voided.purchase_token`, and take back what
+    ///         // the user has from it beyond what it still gives. Do not go by
+    ///         // `voided.voided_quantity`: a notification of the same refund, or an
+    ///         // earlier run, can have led to that already.
     ///     }
     /// }
     /// # Ok(())
     /// # }
     /// ```
+    ///
+    /// [Giving a one-time product](crate::purchases#giving-a-one-time-product)
+    /// shows how to tell what a purchase still gives, also after a refund that
+    /// lets the user keep the product.
     pub fn pages(self, query: &VoidedPurchasesQuery) -> VoidedPurchasesPages<'a> {
         VoidedPurchasesPages {
             voided_purchases: self,

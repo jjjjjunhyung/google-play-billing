@@ -144,6 +144,8 @@ version of the crate first, and the API revision the crate mirrors:
 | Case | How to make it | What has to come out | What came | Last tried |
 | --- | --- | --- | --- | --- |
 | Product bought | Test card that always approves | `ONE_TIME_PRODUCT_PURCHASED`, purchased; consumed after `GPB_CONSUME` | As expected | 0.3.1, 2026-12-23 |
+| Several bought at once | Let users buy more than one in Play Console, and buy three with the test card that always approves | Purchased, with a quantity of 3 and as many left | As expected. After `refund_and_revoke` none was left, and the entry on the list of voided purchases had no quantity | 1.0.0, 2026-12-25 |
+| Part of the price refunded | A third of the price of those three, in Play Console | The refund on the order | As expected. Still purchased, with all three left, and neither a notification nor a voided purchase. Play Console takes a product back only with a refund of all that is left | 1.0.0, 2026-12-25 |
 | Slow payment, approved | Slow test card that approves | Pending without access, then purchased | As expected. No notification while it is pending | 0.2.12, 2026-12-22 |
 | Slow payment, declined | Slow test card that declines | `ONE_TIME_PRODUCT_CANCELED` | As expected. Not on the list of voided purchases | 0.2.12, 2026-12-22 |
 | Not acknowledged | Leave a purchase alone | Voided after five minutes | As expected, with Google as the source | 0.2.12, 2026-12-22 |
