@@ -500,6 +500,54 @@ async fn acknowledges_and_consumes_when_told_to() {
     assert_nothing_secret(&report);
 }
 
+#[tokio::test]
+async fn consumes_a_purchase_of_several_products_only_if_all_are_named() {
+    for (consume, consumed) in [
+        (&["coins-secret"][..], false),
+        (&["coins-secret", "sword-secret"], true),
+    ] {
+        let server = MockServer::start().await;
+        let several = |consumption: &str| {
+            let mut purchase =
+                product_purchase("PURCHASED", "ACKNOWLEDGEMENT_STATE_PENDING", consumption);
+            let items = purchase["productLineItem"].as_array_mut().unwrap();
+            let mut second = items[0].clone();
+            second["productId"] = json!("sword-secret");
+            items.push(second);
+            purchase
+        };
+        let fresh = several("CONSUMPTION_STATE_YET_TO_BE_CONSUMED");
+        get_at_first(&server, &product_path(), fresh, 2).await;
+        get(
+            &server,
+            &product_path(),
+            several("CONSUMPTION_STATE_CONSUMED"),
+        )
+        .await;
+        let path = format!("purchases/products/coins-secret/tokens/{PRODUCT_TOKEN}:consume");
+        post(&server, &path, json!({}), u64::from(consumed)).await;
+        let order = processed(PRODUCT_ORDER);
+        get(&server, &format!("orders/{PRODUCT_ORDER}"), order.clone()).await;
+        get(&server, "orders:batchGet", json!({"orders": [order]})).await;
+        get(&server, "purchases/voidedpurchases", json!({})).await;
+
+        let mut config = config(&server);
+        config.product_tokens = vec![PRODUCT_TOKEN.to_owned()];
+        config.consume = consume.iter().map(|id| (*id).to_owned()).collect();
+        let report = run(config, Mode::Inspect).await.unwrap();
+
+        assert_eq!(report.findings(), NONE, "{consume:?}");
+        assert_eq!(
+            has_line(
+                &report,
+                "  not consumed: GPB_CONSUME does not name all of its products"
+            ),
+            !consumed,
+            "{consume:?}"
+        );
+    }
+}
+
 /// A resubscription made in the Play Store, which names the expired purchase
 /// until it is acknowledged.
 fn resubscribed() -> Value {
@@ -703,6 +751,90 @@ async fn a_purchase_that_goes_between_the_two_requests_is_asked_for_again() {
         &report,
         "  skipped  purchases.subscriptionsv2.get: HTTP 410, the purchase is gone"
     ));
+}
+
+#[tokio::test]
+async fn an_answer_that_differs_each_time_is_not_held_against_the_client() {
+    let server = MockServer::start().await;
+    // The second item comes while the subscription is renewed.
+    let expiry_time = |second: u8| {
+        let mut purchase = with_items(&["premium-secret", "addon-secret"]);
+        let items = purchase["lineItems"].as_array_mut().unwrap();
+        items.truncate(1 + usize::from(second));
+        for item in items {
+            item["expiryTime"] = json!(format!("2026-12-25T05:00:0{second}Z"));
+        }
+        purchase
+    };
+    // The plain request and the client's take turns.
+    for second in 0..5 {
+        let subscription = subscription_path(SUBSCRIPTION_TOKEN);
+        get_at_first(&server, &subscription, expiry_time(second), 1).await;
+    }
+    subscription_order(&server).await;
+    get(&server, "purchases/voidedpurchases", json!({})).await;
+
+    let mut config = config(&server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    let report = run(config, Mode::Inspect).await.unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    assert!(has_line(
+        &report,
+        "  skipped  purchases.subscriptionsv2.get: each answer is another one, so what changes between them was not compared"
+    ));
+}
+
+#[tokio::test]
+async fn a_client_that_differs_where_the_answers_do_not_is_a_finding() {
+    let region: fn(&mut Value) = |purchase| purchase["regionCode"] = json!("US");
+    let first_product: fn(&mut Value) =
+        |purchase| purchase["lineItems"][0]["productId"] = json!("another-secret");
+    let second_product: fn(&mut Value) =
+        |purchase| purchase["lineItems"][1]["productId"] = json!("another-secret");
+    let second_time: fn(&mut Value) =
+        |purchase| purchase["lineItems"][1]["expiryTime"] = json!("2026-12-25T06:00:00Z");
+    for (renewing, items_at_first, wrong, change) in [
+        (false, 2, &[1, 3][..], region),
+        (true, 2, &[1, 3], region),
+        (true, 2, &[1, 3], second_time),
+        (true, 2, &[1], region),
+        (true, 2, &[3], region),
+        (true, 1, &[1], first_product),
+        (true, 1, &[1], second_product),
+    ] {
+        let server = MockServer::start().await;
+        // The plain request and the client's take turns.
+        for turn in 0..5 {
+            let mut purchase = with_items(&["premium-secret", "addon-secret"]);
+            if renewing {
+                purchase["lineItems"][0]["expiryTime"] =
+                    json!(format!("2026-12-25T05:00:0{turn}Z"));
+            }
+            if turn == 0 {
+                let items = purchase["lineItems"].as_array_mut().unwrap();
+                items.truncate(items_at_first);
+            }
+            if wrong.contains(&turn) {
+                change(&mut purchase);
+            }
+            let subscription = subscription_path(SUBSCRIPTION_TOKEN);
+            get_at_first(&server, &subscription, purchase, 1).await;
+        }
+        get(&server, "purchases/voidedpurchases", json!({})).await;
+
+        let mut config = config(&server);
+        config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+        let report = run(config, Mode::Inspect).await.unwrap();
+
+        assert_eq!(
+            report.findings(),
+            [
+                "purchases.subscriptionsv2.get: the client returns something else than the answer parses to"
+            ],
+            "renewing: {renewing}, items at first: {items_at_first}, wrong: {wrong:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1182,6 +1314,118 @@ async fn revokes_a_subscription_given_by_its_purchase_token() {
 }
 
 #[tokio::test]
+async fn a_subscription_on_hold_ends_when_it_is_cancelled() {
+    let server = MockServer::start().await;
+    let mut on_hold = active();
+    on_hold["subscriptionState"] = json!("SUBSCRIPTION_STATE_ON_HOLD");
+    let mut expired = active();
+    expired["subscriptionState"] = json!("SUBSCRIPTION_STATE_EXPIRED");
+    let path = subscription_path(SUBSCRIPTION_TOKEN);
+    get_at_first(&server, &path, on_hold, 2).await;
+    get(&server, &path, expired).await;
+    post(&server, &format!("{path}:cancel"), json!({}), 1).await;
+
+    let mut config = config(&server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    let report = act(config, Action::Cancel, SUBSCRIPTION_TOKEN)
+        .await
+        .unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    assert!(has_line(
+        &report,
+        "purchases.subscriptionsv2.cancel  SUBSCRIPTION_STATE_ON_HOLD -> SUBSCRIPTION_STATE_EXPIRED"
+    ));
+    let cancellation = &bodies(&server, ":cancel").await[0];
+    assert_eq!(cancellation["cancellationContext"]["etag"], "etag-secret");
+}
+
+#[tokio::test]
+async fn revokes_a_cancelled_subscription() {
+    let server = MockServer::start().await;
+    let mut cancelled = active();
+    cancelled["subscriptionState"] = json!("SUBSCRIPTION_STATE_CANCELED");
+    let mut expired = active();
+    expired["subscriptionState"] = json!("SUBSCRIPTION_STATE_EXPIRED");
+    let path = subscription_path(SUBSCRIPTION_TOKEN);
+    get_at_first(&server, &path, cancelled, 2).await;
+    get(&server, &path, expired).await;
+    post(&server, &format!("{path}:revoke"), json!({}), 1).await;
+
+    let mut config = config(&server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    let report = act(config, Action::Revoke, SUBSCRIPTION_TOKEN)
+        .await
+        .unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    assert!(has_line(
+        &report,
+        "purchases.subscriptionsv2.revoke  SUBSCRIPTION_STATE_CANCELED -> SUBSCRIPTION_STATE_EXPIRED"
+    ));
+}
+
+#[tokio::test]
+async fn revokes_with_a_full_refund_what_is_paused_or_not_paid_for() {
+    for state in ["IN_GRACE_PERIOD", "ON_HOLD", "PAUSED"] {
+        let server = MockServer::start().await;
+        let mut unpaid = active();
+        unpaid["subscriptionState"] = json!(format!("SUBSCRIPTION_STATE_{state}"));
+        let mut expired = active();
+        expired["subscriptionState"] = json!("SUBSCRIPTION_STATE_EXPIRED");
+        let path = subscription_path(SUBSCRIPTION_TOKEN);
+        get_at_first(&server, &path, unpaid, 2).await;
+        get(&server, &path, expired).await;
+        post(&server, &format!("{path}:revoke"), json!({}), 1).await;
+
+        let mut config = config(&server);
+        config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+        let report = act(config, Action::Revoke, SUBSCRIPTION_TOKEN)
+            .await
+            .unwrap();
+
+        assert_eq!(report.findings(), NONE, "{state}");
+        assert_eq!(
+            bodies(&server, ":revoke").await,
+            [json!({"revocationContext": {"fullRefund": {}, "etag": "etag-secret"}})],
+            "{state}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn revokes_a_prepaid_plan_with_a_full_refund() {
+    let server = MockServer::start().await;
+    let mut prepaid = active();
+    let item = prepaid["lineItems"][0].as_object_mut().unwrap();
+    item.remove("autoRenewingPlan");
+    item.insert("prepaidPlan".to_owned(), json!({}));
+    let mut expired = prepaid.clone();
+    expired["subscriptionState"] = json!("SUBSCRIPTION_STATE_EXPIRED");
+    get_at_first(&server, &subscription_path(SUBSCRIPTION_TOKEN), prepaid, 2).await;
+    get(&server, &subscription_path(SUBSCRIPTION_TOKEN), expired).await;
+    post(
+        &server,
+        &format!("{}:revoke", subscription_path(SUBSCRIPTION_TOKEN)),
+        json!({}),
+        1,
+    )
+    .await;
+
+    let mut config = config(&server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    let report = act(config, Action::Revoke, SUBSCRIPTION_TOKEN)
+        .await
+        .unwrap();
+
+    assert_eq!(report.findings(), NONE);
+    assert_eq!(
+        bodies(&server, ":revoke").await,
+        [json!({"revocationContext": {"fullRefund": {}, "etag": "etag-secret"}})]
+    );
+}
+
+#[tokio::test]
 async fn act_does_not_take_the_settings_of_the_other_modes() {
     let server = MockServer::start().await;
     let mut acknowledge = config(&server);
@@ -1260,6 +1504,23 @@ async fn defers_every_item_by_a_day() {
     assert_eq!(sent[0]["deferralContext"]["deferDuration"], "86400s");
     assert_eq!(sent[1]["deferralContext"].get("validateOnly"), None);
     assert_nothing_secret(&report);
+}
+
+#[tokio::test]
+async fn leaves_an_item_that_has_ended_out_of_a_deferral() {
+    let server = MockServer::start().await;
+    let (mut before, mut after) = two_items();
+    // The first item has moved to a plan of the product of the second.
+    let ended = &mut before["lineItems"][0];
+    ended["autoRenewingPlan"]["autoRenewEnabled"] = json!(false);
+    after["lineItems"][1] = ended.clone();
+    let resource = format!("{}:defer", subscription_path(SUBSCRIPTION_TOKEN));
+    post(&server, &resource, deferred(&BOTH_LATER[..1]), 2).await;
+
+    let report = defer(&server, before, after).await;
+
+    assert_eq!(report.findings(), NONE);
+    assert_eq!(report.times_worked("purchases.subscriptionsv2.defer"), 1);
 }
 
 #[tokio::test]
@@ -1345,6 +1606,235 @@ async fn a_purchase_without_items_is_not_deferred() {
         report.findings(),
         ["purchases.subscriptionsv2.defer: the purchase has no item to defer"]
     );
+}
+
+/// Runs an action on the subscription, which is as `before` until the second
+/// request for it and as `after` from then on.
+async fn change(
+    server: &MockServer,
+    action: Action,
+    before: Value,
+    after: Value,
+    verb: &str,
+    answer: Value,
+) -> Report {
+    let purchase = subscription_path(SUBSCRIPTION_TOKEN);
+    get_at_first(server, &purchase, before, 2).await;
+    get(server, &purchase, after).await;
+    post(server, &format!("{purchase}:{verb}"), answer, 1).await;
+    let mut config = config(server);
+    config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+    if action.is_about_an_offer() {
+        config.act_offer = Some("offer-secret".to_owned());
+    }
+    let report = act(config, action, SUBSCRIPTION_TOKEN).await.unwrap();
+    assert_nothing_secret(&report);
+    report
+}
+
+/// An active subscription with these items, all of them the user's.
+fn with_items(products: &[&str]) -> Value {
+    let mut purchase = active();
+    let mut item = purchase["lineItems"][0].take();
+    item["expiryTime"] = json!("2099-01-01T00:00:00Z");
+    let items = products.iter().map(|product| {
+        let mut item = item.clone();
+        item["productId"] = json!(product);
+        item
+    });
+    purchase["lineItems"] = items.collect();
+    purchase
+}
+
+#[tokio::test]
+async fn takes_back_the_last_item_and_leaves_the_others() {
+    let items = ["premium-secret", "addon-secret", "extra-secret"];
+    for (left, finding) in [
+        (&items[..2], None),
+        (&items[..], Some("the item still gives access afterwards")),
+        (&items[..1], Some("another item gives no access afterwards")),
+    ] {
+        let server = MockServer::start().await;
+        let report = change(
+            &server,
+            Action::RevokeItem,
+            with_items(&items),
+            with_items(left),
+            "revoke",
+            json!({}),
+        )
+        .await;
+
+        let finding =
+            finding.map(|text| format!("purchases.subscriptionsv2.revoke, for one item: {text}"));
+        assert_eq!(report.findings(), finding.as_slice());
+        assert_eq!(
+            bodies(&server, ":revoke").await,
+            [json!({"revocationContext": {"itemBasedRefund": {"productId": "extra-secret"}}})]
+        );
+    }
+}
+
+#[tokio::test]
+async fn takes_no_item_back_unless_the_last_and_another_give_access() {
+    // A deferred change of plan, as Google Play answers it.
+    let mut deferred = with_items(&["next-secret", "premium-secret"]);
+    let next = deferred["lineItems"][0].as_object_mut().unwrap();
+    next.remove("expiryTime");
+    next.remove("latestSuccessfulOrderId");
+    deferred["lineItems"][1]["deferredItemReplacement"] = json!({"productId": "next-secret"});
+
+    let mut last_expired = with_items(&["premium-secret", "addon-secret", "extra-secret"]);
+    last_expired["lineItems"][2]["expiryTime"] = json!("2020-01-01T00:00:00Z");
+
+    for purchase in [active(), deferred, last_expired] {
+        let server = MockServer::start().await;
+        get(&server, &subscription_path(SUBSCRIPTION_TOKEN), purchase).await;
+        untouched(
+            &server,
+            &format!("{}:revoke", subscription_path(SUBSCRIPTION_TOKEN)),
+        )
+        .await;
+
+        let mut config = config(&server);
+        config.subscription_tokens = vec![SUBSCRIPTION_TOKEN.to_owned()];
+        let report = act(config, Action::RevokeItem, SUBSCRIPTION_TOKEN)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            report.findings(),
+            [
+                "purchases.subscriptionsv2.revoke, for one item: the last item and another one do not both give access, so nothing was changed"
+            ]
+        );
+    }
+}
+
+/// A subscription on a plan with a transition target.
+fn with_transition(info: Value) -> (Value, Value) {
+    let mut details = json!({"productId": "premium-secret", "basePlanId": "regular-secret"});
+    if !info.is_null() {
+        details["transitionInfo"] = info;
+    }
+    let mut purchase = active();
+    purchase["lineItems"][0]["autoRenewingPlan"]["planTransitionDetails"] = details.clone();
+    (purchase, json!({"planTransitionDetails": details}))
+}
+
+#[tokio::test]
+async fn schedules_a_transition() {
+    let (unscheduled, no_answer) = with_transition(Value::Null);
+    let (scheduled, answer) = with_transition(json!({
+        "transitionState": "SCHEDULED",
+        "expectedTransitionTime": "2026-12-13T12:15:00Z",
+    }));
+    let missing = Some("the transition is not scheduled afterwards");
+    for (after, answer, finding) in [
+        (&scheduled, &answer, None),
+        (&unscheduled, &answer, missing),
+        (&unscheduled, &no_answer, missing),
+        (
+            &scheduled,
+            &no_answer,
+            Some("the purchase tells of another transition than the answer"),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let report = change(
+            &server,
+            Action::ScheduleTransition,
+            unscheduled.clone(),
+            after.clone(),
+            "schedulePlanTransition",
+            answer.clone(),
+        )
+        .await;
+
+        let finding =
+            finding.map(|text| format!("purchases.subscriptionsv2.schedulePlanTransition: {text}"));
+        assert_eq!(report.findings(), finding.as_slice());
+        let sent = bodies(&server, ":schedulePlanTransition").await;
+        assert_eq!(sent[0]["productId"], "premium-secret");
+        assert_eq!(sent[0]["tentativeTransition"], json!({}));
+    }
+}
+
+#[tokio::test]
+async fn cancels_a_transition() {
+    let (scheduled, _) = with_transition(json!({"transitionState": "SCHEDULED"}));
+    for state in ["CANCELED", "SCHEDULED", "IN_PROGRESS"] {
+        let (after, _) = with_transition(json!({"transitionState": state}));
+        let server = MockServer::start().await;
+        let report = change(
+            &server,
+            Action::CancelTransition,
+            scheduled.clone(),
+            after,
+            "cancelPlanTransition",
+            json!({}),
+        )
+        .await;
+
+        let finding = format!(
+            "purchases.subscriptionsv2.cancelPlanTransition: the transition is {state} afterwards"
+        );
+        let finding = (state != "CANCELED").then_some(finding);
+        assert_eq!(report.findings(), finding.as_slice());
+        assert_eq!(
+            bodies(&server, ":cancelPlanTransition").await,
+            [json!({"productId": "premium-secret"})]
+        );
+    }
+}
+
+#[tokio::test]
+async fn targets_an_offer_and_withdraws_it() {
+    let mut targeted = active();
+    targeted["lineItems"][0]["developerTargetedOffers"] =
+        json!([{"offerId": "offer-secret", "activateTime": "2026-12-13T12:01:00Z"}]);
+    for (action, verb, before, after) in [
+        (
+            Action::TargetOffer,
+            "activateOfferTargeting",
+            active(),
+            targeted.clone(),
+        ),
+        (
+            Action::WithdrawOffer,
+            "deactivateOfferTargeting",
+            targeted,
+            active(),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let report = change(&server, action, before.clone(), after, verb, json!({})).await;
+        assert_eq!(report.findings(), NONE);
+        assert_eq!(
+            bodies(&server, &format!(":{verb}")).await,
+            [json!({"offerId": "offer-secret"})]
+        );
+
+        let server = MockServer::start().await;
+        let report = change(&server, action, before.clone(), before, verb, json!({})).await;
+        assert_eq!(report.findings().len(), 1, "{:?}", report.findings());
+    }
+}
+
+#[tokio::test]
+async fn an_action_about_an_offer_wants_the_offer_named() {
+    let server = MockServer::start().await;
+    for action in [Action::TargetOffer, Action::WithdrawOffer] {
+        let message = act(config(&server), action, SUBSCRIPTION_TOKEN)
+            .await
+            .err()
+            .expect("no offer is named");
+        assert_eq!(
+            message,
+            "GPB_ACT_OFFER is not set: it names the offer the action is about"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
