@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Code written for 0.3.1 builds without a change. It was tried against Google Play
-with the purchases of a test app: one-time products, rewards, subscriptions,
-add-ons, prepaid and installment plans, changes of plan and of price, refunds,
-revocations and promo codes.
+Code written for 0.3.1 builds without a change, unless it uses
+`ReqwestTransport::from_builder` or `client::reqwest`. It was tried against
+Google Play with the purchases of a test app: one-time products, rewards,
+subscriptions, add-ons, prepaid and installment plans, changes of plan and of
+price, refunds, revocations and promo codes.
 
 ### Added
 
+- `ReqwestTransport::builder` makes the transport of the `reqwest` feature with a
+  proxy, with root certificates beside those of the system, with a time limit for
+  connecting, or with pings at another pace.
 - `ProductPurchaseV2::needs_consumption` tells whether a purchase of what can be
   bought again is still to be consumed, also when it is acknowledged already: by
   the app itself, or by Google Play for a product that it recommended to the user
@@ -34,8 +38,7 @@ revocations and promo codes.
 - The transport of the `reqwest` feature pings the server on an HTTP/2 connection
   that has been silent for 10 seconds, and gives the connection up if the answer
   takes another 10. Requests, retries too, went on running into their time limit
-  on a dead connection. A transport made with `ReqwestTransport::from_builder`
-  does as its builder says.
+  on a dead connection. `ReqwestTransport::builder` sets other times.
 - After a fetch of Google's keys that took 10 seconds to fail, a `PushVerifier`
   fetches none for the next 10 seconds, as it did after one that ran into the
   time limit. Pushes that need a fetch fail at once until then.
@@ -75,6 +78,13 @@ revocations and promo codes.
   cancelled, and that a reward comes without the account ID of the app.
 - `SECURITY.md` says that fixes come out for the latest minor version only.
 
+### Removed
+
+- `ReqwestTransport::from_builder`, and the re-export `client::reqwest`. They
+  tied the API to `reqwest` 0.13: a move to 0.14 would have broken it.
+  `ReqwestTransport::builder` sets a proxy, root certificates and the times. For
+  any other setting, write a `Transport` around a `reqwest` client of your own.
+
 ### Fixed
 
 - The README and the documentation of `Products::consume` settle a purchase of
@@ -110,6 +120,9 @@ revocations and promo codes.
 - The client reads the reason and the domain of an `ErrorInfo` also where they
   stand before its type. Without them, a quota that ran out could count as
   `is_permission_denied`.
+- The transport of the `reqwest` feature uses `rustls`, as its documentation
+  says, whatever other crates in the build ask of `reqwest`. One that turned on
+  its `native-tls` feature switched the transport over to that.
 - The error of a request whose HTTP/2 connection the server closed does not
   repeat the text the server sent along. It could quote the path of a request,
   and with it a purchase token. The error says why the connection was closed.

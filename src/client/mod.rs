@@ -45,12 +45,14 @@
 //! environment instead. Both come with the `gcp-auth` feature.
 //! [`ClientBuilder::token_source`] takes any other source of access tokens.
 //!
-//! `gcp_auth` asks for the tokens with an HTTP client of its own, which does
-//! not use a proxy: neither one that the environment names, such as in
-//! `HTTPS_PROXY`, nor one set on a [`Transport`]. Only the `gcloud` tool, the
-//! last thing `ClientBuilder::application_default_credentials` tries, has
-//! proxy settings, its own. Where only a proxy reaches Google, get the tokens
-//! your own way and pass a [`TokenSource`].
+//! `gcp_auth` asks for the tokens with an HTTP client of its own, which takes
+//! nothing from the [`Transport`]. It trusts the root certificates of the
+//! system, or a list of its own if you turn on its `webpki-roots` feature. It
+//! uses no proxy, not even one that the environment names, such as in
+//! `HTTPS_PROXY`. Only the `gcloud` tool, the last thing
+//! `ClientBuilder::application_default_credentials` tries, has proxy settings,
+//! its own. Where only a proxy reaches Google, get the tokens your own way and
+//! pass a [`TokenSource`].
 //!
 //! `gcp_auth` caches an access token until it expires. Should Google refuse
 //! the token before that, with a `401`, the next request asks for a new one. A
@@ -77,10 +79,11 @@
 //! # Sending requests
 //!
 //! The client sends its requests through a [`Transport`]. With the
-//! `reqwest` feature, on by default, it has one of its own. Give it another
-//! with [`ClientBuilder::transport`] to send the requests through an HTTP
-//! client of your own, or through middleware that logs, measures or retries
-//! them.
+//! `reqwest` feature, on by default, it has one of its own, and
+//! `ReqwestTransport::builder` makes one with a proxy, certificates or a time
+//! limit for its connections. Give the client another with
+//! [`ClientBuilder::transport`] to send the requests through an HTTP client of
+//! your own, or through middleware that logs, measures or retries them.
 //!
 //! # Runtime
 //!
@@ -102,8 +105,7 @@
 //! have it try a fetch again. The transport of the `reqwest` feature sends a
 //! request a second time only when the server did not take the first: the
 //! connection had closed before the request went out, or the server turned the
-//! request away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`). One
-//! made with `ReqwestTransport::from_builder` sends each request once.
+//! request away over HTTP/2 (`REFUSED_STREAM`, or a graceful `GOAWAY`).
 //!
 //! A method that changes something, such as an acknowledgement, a
 //! cancellation or a refund, is done once Google Play answers with a success
@@ -285,12 +287,8 @@ pub use auth::{SCOPE, StaticToken, TokenFuture, TokenSource};
 pub use call::{Call, RawResponse};
 pub use error::{ApiError, Error, ErrorReason};
 pub use operation::Operation;
-/// The `reqwest` crate, whose client builder
-/// [`ReqwestTransport::from_builder`] takes.
 #[cfg(feature = "reqwest")]
-pub use reqwest;
-#[cfg(feature = "reqwest")]
-pub use transport::ReqwestTransport;
+pub use transport::{ReqwestTransport, ReqwestTransportBuilder};
 pub use transport::{ResponseBody, Transport, TransportError, TransportFuture};
 
 /// The `http` crate, whose types a [`Transport`] takes and gives back.
@@ -535,12 +533,14 @@ struct AccessTokens {
     refused: Option<String>,
 }
 
-/// When a time limit that starts now runs out. A limit of more than thirty
-/// years is no limit: the timer could not keep it, as it rounds a time up and
-/// has an end of its own.
+/// The longest time limit the timer is given: thirty years. It could not keep
+/// every longer one, as it rounds a time up and has an end of its own.
+const LONGEST_LIMIT: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
+/// When a time limit that starts now runs out. One that is longer than the
+/// timer can keep is no limit.
 pub(crate) fn deadline(limit: Duration) -> Option<tokio::time::Instant> {
-    const LONGEST: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
-    if limit > LONGEST {
+    if limit > LONGEST_LIMIT {
         return None;
     }
     tokio::time::Instant::now().checked_add(limit)

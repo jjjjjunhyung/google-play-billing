@@ -5,12 +5,13 @@
 
 use std::error::Error as _;
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use google_play_billing::client::{
     Client, Error, ReqwestTransport, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
-    reqwest,
 };
 use google_play_billing::external_transactions::{
     ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress, Price,
@@ -44,14 +45,13 @@ fn client_with_access_token(base_url: String, access_token: &str) -> Client {
         .expect("the client should build")
 }
 
-/// Everything an error says: its message, its `Debug` output and the
-/// messages of its causes.
+/// Everything an error says: its message and its `Debug` output, and those
+/// of its causes.
 fn all_text(error: &Error) -> String {
     let mut text = format!("{error}\n{error:?}");
     let mut cause = error.source();
     while let Some(inner) = cause {
-        text.push('\n');
-        text.push_str(&inner.to_string());
+        text.push_str(&format!("\n{inner}\n{inner:?}"));
         cause = inner.source();
     }
     text
@@ -2345,42 +2345,7 @@ async fn does_not_follow_a_redirect() {
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn does_not_follow_a_redirect_even_when_the_reqwest_builder_would() {
-    let elsewhere = MockServer::start().await;
-    Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
-        .mount(&elsewhere)
-        .await;
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(307)
-                .insert_header("location", format!("{}/moved", elsewhere.uri())),
-        )
-        .mount(&server)
-        .await;
-    let builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .referer(true);
-    let client = Client::with_transport(ReqwestTransport::from_builder(builder).unwrap())
-        .token_source(StaticToken::new("test-token"))
-        .base_url(server.uri())
-        .build()
-        .unwrap();
-
-    let error = client
-        .app(PACKAGE)
-        .subscriptions()
-        .get("SECRET_PURCHASE_TOKEN")
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.as_api_error().map(|api| api.status), Some(307));
-    assert!(elsewhere.received_requests().await.unwrap().is_empty());
-}
-
-/// What `reqwest` logs, for the test that looks for tokens in it.
+/// What `reqwest` logs, for the tests that look for secrets in it.
 static LOGGED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 struct Logger;
@@ -2399,81 +2364,60 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
-#[tokio::test]
-async fn logs_no_bytes_of_its_connections_whatever_the_reqwest_builder_says() {
+fn start_logging() {
     static LOGGER: Logger = Logger;
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Trace);
-    let server = server_answering_any(200, "{}").await;
-    let verbose = || reqwest::Client::builder().connection_verbose(true);
+}
 
-    // A client of `reqwest` set up like that writes the requests to the log.
-    verbose()
+/// Everything logged so far. A copy, so that a failed assertion does not
+/// poison the lock the logger still takes while the server shuts down.
+fn logged() -> String {
+    LOGGED.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn logs_no_bytes_of_its_connections() {
+    start_logging();
+    let server = server_answering_any(200, "{}").await;
+
+    // A client of `reqwest` can be told to write the requests to the log.
+    reqwest::Client::builder()
+        .connection_verbose(true)
         .build()
         .unwrap()
         .get(format!("{}/tokens/CONTROL_PURCHASE_TOKEN", server.uri()))
         .send()
         .await
         .unwrap();
-    let client = Client::with_transport(ReqwestTransport::from_builder(verbose()).unwrap())
-        .token_source(StaticToken::new("VERBOSE_ACCESS_TOKEN"))
-        .base_url(server.uri())
-        .build()
-        .unwrap();
-    client
+    client_with_access_token(server.uri(), "VERBOSE_ACCESS_TOKEN")
         .app(PACKAGE)
         .subscriptions()
         .get("VERBOSE_PURCHASE_TOKEN")
         .await
         .unwrap();
 
-    // A copy, so that a failed assertion does not poison the lock the logger
-    // still takes while the server shuts down.
-    let logged = LOGGED.lock().unwrap().clone();
+    let logged = logged();
     assert!(logged.contains("CONTROL_PURCHASE_TOKEN"), "{logged}");
     assert!(!logged.contains("VERBOSE_PURCHASE_TOKEN"), "{logged}");
     assert!(!logged.contains("VERBOSE_ACCESS_TOKEN"), "{logged}");
 }
 
 #[tokio::test]
-async fn sends_a_request_once_whatever_retries_the_reqwest_builder_asks_for() {
+async fn sends_a_request_once_whose_answer_is_lost() {
     // Takes each request and drops the connection without an answer, as a
     // server that refunded and then lost the connection would.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = std::sync::Arc::clone(&taken);
+    let taken = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&taken);
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut request = Vec::new();
-            let mut chunk = [0; 1024];
-            while !is_whole_request(&request) {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => request.extend_from_slice(&chunk[..read]),
-                }
-            }
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            read_request(&mut stream);
+            counter.fetch_add(1, Ordering::SeqCst);
         }
     });
-    let retrying = reqwest::Client::builder().retry(
-        reqwest::retry::for_host("127.0.0.1")
-            .no_budget()
-            .max_retries_per_request(3)
-            .classify_fn(|answer| {
-                if answer.error().is_some() {
-                    answer.retryable()
-                } else {
-                    answer.success()
-                }
-            }),
-    );
-    let client = Client::with_transport(ReqwestTransport::from_builder(retrying).unwrap())
-        .token_source(StaticToken::new("test-token"))
-        .base_url(format!("http://{address}"))
-        .build()
-        .unwrap();
+    let client = client_for(format!("http://{address}"));
 
     let error = client
         .app(PACKAGE)
@@ -2484,7 +2428,113 @@ async fn sends_a_request_once_whatever_retries_the_reqwest_builder_asks_for() {
 
     assert!(matches!(error, Error::Transport(_)), "{error:?}");
     assert!(!error.is_connect(), "{error:?}");
-    assert_eq!(taken.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn asks_the_proxy_it_was_given_for_a_connection() {
+    // `someone:hunter$2`
+    const ENCODED: &str = "c29tZW9uZTpodW50ZXIkMg==";
+    start_logging();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (asked, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        asked.send(read_request(&mut stream)).unwrap();
+        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    });
+    let transport = ReqwestTransport::builder()
+        .proxy(format!("http://someone:hunter%242@{address}"))
+        .build()
+        .unwrap();
+    let client = Client::with_transport(transport)
+        .token_source(StaticToken::new("ACCESS_TOKEN"))
+        .base_url("https://play.invalid/")
+        .build()
+        .unwrap();
+
+    let error = client
+        .app(PACKAGE)
+        .subscriptions()
+        .get("PURCHASE_TOKEN")
+        .await
+        .unwrap_err();
+
+    assert!(error.is_connect(), "{error:?}");
+    let asked = String::from_utf8(heard.try_recv().unwrap()).unwrap();
+    assert!(asked.starts_with("CONNECT play.invalid:443 "), "{asked}");
+    assert!(asked.contains(&format!("Basic {ENCODED}")), "{asked}");
+    assert!(!asked.contains("_TOKEN"), "{asked}");
+    let logged = logged();
+    assert!(logged.contains(&address.to_string()), "{logged}");
+    for text in [all_text(&error), logged] {
+        assert!(!text.contains("hunter"), "{text}");
+        assert!(!text.contains(ENCODED), "{text}");
+    }
+}
+
+#[test]
+fn refuses_a_proxy_it_cannot_use() {
+    for url in [
+        "",
+        "proxy.example.com:3128",
+        "socks5://someone:hunter2@proxy.example.com/",
+        "http://someone:hunter2@",
+        "http://someone:hunter2@proxy.example.com:99999",
+        // A template nobody filled in.
+        "http://someone:hunter2@{proxy}:3128",
+        "http://someone:hunter2@proxy.example.com/path",
+        "http://someone:hunter2@proxy.example.com?query",
+        "http://someone:hunter2@proxy.example.com#fragment",
+    ] {
+        let builder = ReqwestTransport::builder().proxy(url);
+        let shown = format!("{builder:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+
+        let error = builder.build().unwrap_err();
+
+        assert!(matches!(error, Error::Configuration(_)), "{url}: {error:?}");
+        let text = all_text(&error);
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+}
+
+#[test]
+fn refuses_root_certificates_it_cannot_read() {
+    const ONE: &str = include_str!("certificates/root.pem");
+    // As copied from a web page, with a space that is not one of ASCII.
+    let indented = format!("\u{a0}{}", ONE.replace('\n', "\n\u{a0}"));
+    for pem in [
+        "",
+        "no certificate",
+        "-----BEGIN CERTIFICATE-----\n*\n-----END CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\nbm8gY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n",
+        // Two files, joined without a line break.
+        &ONE.trim_end().repeat(2),
+        &[ONE, &indented].concat(),
+    ] {
+        let error = ReqwestTransport::builder()
+            .root_certificates_pem(ONE)
+            .root_certificates_pem(pem)
+            .build()
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Configuration(_)), "{pem}: {error:?}");
+    }
+}
+
+#[test]
+fn refuses_a_time_of_zero() {
+    for builder in [
+        ReqwestTransport::builder().connect_timeout(Duration::ZERO),
+        ReqwestTransport::builder().http2_keep_alive_interval(Duration::ZERO),
+        ReqwestTransport::builder().http2_keep_alive_timeout(Duration::ZERO),
+    ] {
+        let error = builder.build().unwrap_err();
+
+        assert!(matches!(error, Error::Configuration(_)), "{error:?}");
+    }
 }
 
 /// A server that answers its one request with `response`, byte for byte, and
@@ -2499,21 +2549,27 @@ fn server_answering_raw_then(response: &'static str, hold: Duration) -> String {
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0; 1024];
         // The body of the request is read as well: closing a connection
         // that holds unread bytes resets it, and the response can be lost
         // with it.
-        while !is_whole_request(&request) {
-            match stream.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(read) => request.extend_from_slice(&chunk[..read]),
-            }
-        }
+        read_request(&mut stream);
         let _ = stream.write_all(response.as_bytes());
         std::thread::sleep(hold);
     });
     format!("http://{address}")
+}
+
+/// Reads one HTTP/1.1 request, with its body.
+fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+    let mut request = Vec::new();
+    let mut chunk = [0; 1024];
+    while !is_whole_request(&request) {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => request.extend_from_slice(&chunk[..read]),
+        }
+    }
+    request
 }
 
 /// Whether `request` holds a whole HTTP/1.1 request: its head, and as many
