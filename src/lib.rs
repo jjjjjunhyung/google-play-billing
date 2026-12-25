@@ -131,6 +131,11 @@
 //!
 //! # Compatibility
 //!
+//! Code that builds against 1.0 builds against every later 1.x release: they
+//! only add. Of other crates, no more than `http`, `jiff`, `serde` and
+//! `serde_json` show in the API, each at version 1. The minimum supported Rust
+//! version rises in a minor release only, such as 1.1.
+//!
 //! Google extends its formats without notice. Types that mirror them are
 //! `#[non_exhaustive]`, and values this crate does not know parse to an
 //! `Unknown` variant instead of an error.

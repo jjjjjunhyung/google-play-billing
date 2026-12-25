@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
 Code written for 0.3.1 builds without a change, unless it uses
-`ReqwestTransport::from_builder` or `client::reqwest`. It was tried against
-Google Play with the purchases of a test app: one-time products, rewards,
-subscriptions, add-ons, prepaid and installment plans, changes of plan and of
-price, refunds, revocations and promo codes.
+`ReqwestTransport::from_builder` or `client::reqwest`. From here on, code that
+builds against 1.0 builds against every later 1.x release.
+
+The release was tried against Google Play with the purchases of a test app:
+one-time products, rewards, subscriptions, add-ons, prepaid and installment
+plans, changes of plan and of price, refunds, revocations and promo codes.
 
 ### Added
 
@@ -577,7 +581,8 @@ output and the checks of the arguments shows when it runs.
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.1...v1.0.0
 [0.3.1]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.12...v0.3.0
 [0.2.12]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...v0.2.12

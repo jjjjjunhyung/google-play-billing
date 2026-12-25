@@ -31,7 +31,7 @@ again.][overview]
 
 ```toml
 [dependencies]
-google-play-billing = "0.3"
+google-play-billing = "1"
 ```
 
 The client needs a Tokio runtime with time and I/O enabled, as `#[tokio::main]`
@@ -245,9 +245,10 @@ next:
   crate read every answer and every notification that came.
 - `PushVerifier` has checked a real token that Google signed for a service
   account.
-- Code that builds against 0.3.0 builds against every later 0.3 release: they
-  only add.
-- The minimum supported Rust version is 1.85.
+- Code that builds against 1.0 builds against every later 1.x release: they only
+  add.
+- The minimum supported Rust version is 1.85. Only a minor release, such as 1.1,
+  raises it.
 
 Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes.
 

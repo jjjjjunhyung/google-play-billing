@@ -139,8 +139,10 @@ a test subscription, pauses it, cancels it and restores it. For one that has
 expired, open the page with `?sku=PRODUCT_ID&package=APPLICATION_ID` to
 subscribe again.
 
-What each case gave, and the release it was last tried for. A run prints the
-version of the crate first, and the API revision the crate mirrors:
+What each case gave, and the release it was last tried for. The cases marked
+1.0.0 were tried while that release was being made, before `ReqwestTransport`
+got its builder. A run prints the version of the crate first, and the API
+revision the crate mirrors.
 
 | Case | How to make it | What has to come out | What came | Last tried |
 | --- | --- | --- | --- | --- |
