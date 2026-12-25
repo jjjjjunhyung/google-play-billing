@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-25
+
+Code written for 0.3.1 builds without a change. It was tried with promo codes
+for a test app: two gave a one-time product, and one a subscription.
+
 ### Added
 
 - `ProductPurchaseV2::needs_consumption` tells whether a product that can be
@@ -511,7 +516,8 @@ output and the checks of the arguments shows when it runs.
 - Feature `gcp-auth`: access tokens from a service account key or Application
   Default Credentials.
 
-[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.12...v0.3.0
 [0.2.12]: https://github.com/jjjjjunhyung/google-play-billing/compare/v0.2.11...v0.2.12

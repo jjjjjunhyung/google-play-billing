@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! [dev-dependencies]
-//! google-play-billing = { version = "0.3.1", features = ["test-util"] }
+//! google-play-billing = { version = "0.3.2", features = ["test-util"] }
 //! ```
 //!
 //! [`FakeGooglePlay`] answers each request of its client with the next of the
