@@ -9,20 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.2] - 2026-12-25
 
-Code written for 0.3.1 builds without a change. It was tried with promo codes
-for a test app: two gave a one-time product, and one a subscription.
+Code written for 0.3.1 builds without a change. It was tried against Google Play
+with the purchases of a test app: one-time products, rewards, subscriptions,
+add-ons, prepaid and installment plans, changes of plan and of price, refunds,
+revocations and promo codes.
 
 ### Added
 
-- `ProductPurchaseV2::needs_consumption` tells whether a product that can be
-  bought again is still to be consumed, also when the purchase is acknowledged
-  already: by the app itself, or by Google Play for a promo code redeemed in the
-  Play Store. The README and the documentation go by it: they went by
-  `needs_acknowledgement`, and left such a purchase unconsumed, so that the user
-  could not buy the product again.
+- `ProductPurchaseV2::needs_consumption` tells whether a purchase of what can be
+  bought again is still to be consumed, also when it is acknowledged already: by
+  the app itself, or by Google Play for a product that it recommended to the user
+  and for a promo code redeemed in the Play Store. The README and the
+  documentation go by it: they went by `needs_acknowledgement`, and left such a
+  purchase unconsumed, so that the user could not buy the product again.
 - `test_util::PushSigner`, with the features `test-util` and `push-auth`, signs
   pushes with a key of its own and gives a `PushVerifier` that key in place of
   Google's. An endpoint can be tested with the check of its pushes turned on.
+- `PushVerifierBuilder::audiences` takes the audiences of several push
+  subscriptions, for one endpoint that all of them push to.
 
 ### Changed
 
@@ -49,9 +53,53 @@ for a test app: two gave a one-time product, and one a subscription.
   as many as `refundable_quantity` says are left.
 - The `reconcile_orders` example prints all voided purchases, also those without
   an order ID and those of orders it was not given.
+- The table of what Google Play answers has the same request sent twice, or with
+  an outdated `etag`, the revocation of one item, purchases of several products,
+  prepaid plans, pending payments, the plan transitions, the offers for one user
+  and the external transactions.
+- The documentation of `Subscriptions::cancel` says that a second cancellation
+  takes the place of the first. After one in the Play Store, the reason that the
+  user gave there was gone.
+- The documentation of `Subscriptions::revoke` and `RevocationContext` says what
+  Google Play leaves undone or refuses. Of two items paid for with one order it
+  revoked only the first, though it answered the request for the second with a
+  success too. For a subscription that was paused, on hold or in its grace period
+  it took no request but one with a full refund.
+- The documentation of `VoidedRefundType` names a value that Google's reference
+  does not list. It is `3`, and came for an order of which one item had been
+  revoked.
+- The documentation of `purchases` says how a purchase looks whose payment is
+  pending, or was declined or cancelled, and that the expiry time moves on while
+  Google Play renews a subscription.
+- The documentation of `purchases` says how a price change, a plan transition and
+  an installment plan show from one renewal to the next, and that a reward comes
+  without the account ID of the app.
+- `SECURITY.md` says that fixes come out for the latest minor version only.
 
 ### Fixed
 
+- The README and the documentation of `Products::consume` settle a purchase of
+  several products with one request. They sent one for each product. Google Play
+  consumes all of them with the first, also one that the user is to keep, and
+  refuses the next. `ProductPurchaseV2::needs_consumption` is false for a purchase
+  that holds a product to keep.
+- A change of plan or a top-up that was never paid for replaces nothing and gives
+  no access. After its payment was declined or cancelled, Google Play called the
+  new purchase active for some seconds and then expired, and the old subscription
+  went on. `SubscriptionPurchaseV2::replaced_purchase_token` named the old one, so
+  that a backend which goes by it took away what the user had paid for, and
+  `grants_access`, `items_granting_access` and the methods like them gave the user
+  the new product for those seconds. They go by the `startTime` now, which Google
+  Play sends once a subscription is granted. So a purchase you make up for a test
+  needs one next to its `linkedPurchaseToken`.
+- `SubscriptionPurchaseV2::items_granting_access`, and `grants_access_to` with
+  it, keep the old item while a deferred change of plan takes effect. For some
+  seconds Google Play called the purchase active, its old item expired and its
+  new one not the user's yet, and no item gave access.
+- `ApiError::is_invalid_purchase_token` knows the reason that Google Play gives
+  for a subscription which expired too long ago. It is
+  `subscriptionPurchaseNoLongerAvailable`, and not the one that the reference of
+  the API names.
 - A subscription without an order gives access. Google says that a purchase with
   a promo code has none, and an active subscription without one had no
   `items_granting_access`, so it was not to be acknowledged either. If another

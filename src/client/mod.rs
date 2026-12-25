@@ -174,21 +174,53 @@
 //! | Fetch a purchase by a made-up token | `400`, `invalid` |
 //! | Fetch a one-time product by the token of a subscription | `404`, `unsupportedDocType` |
 //! | Fetch a subscription by the token of a one-time product | `404`, `notFound` |
+//! | Fetch a subscription that Google Play no longer has | `410`, `subscriptionPurchaseNoLongerAvailable` |
 //! | Anything, for an account not invited in the Play Console, or invited minutes ago | `401`, `permissionDenied` |
+//! | Fetch the subscriptions of one user six times a second, for some 15 seconds | `429`, `rateLimitExceeded` |
 //! | Fetch an order that does not exist, or a batch with one | `404`, `notFound` |
-//! | Acknowledge a subscription again | Success |
+//! | Fetch an external transaction that does not exist | `404`, `notFound` |
+//! | Report an external transaction with a token that the app was not given | `400`, `badRequest` |
+//! | Report a refund of an external transaction that does not exist | `400`, `failedPrecondition` |
+//! | Acknowledge a purchase again | Success |
+//! | Consume one product of a purchase of several | Success, and all of them are consumed |
+//! | Consume a purchase again, or another product of it | `400`, `productNotOwnedByUser` |
+//! | Acknowledge a purchase that was consumed | `400`, `invalidPurchaseState` |
 //! | Acknowledge or consume a purchase that was refunded or has ended, or with the ID of another product | `400`, `productNotOwnedByUser` |
-//! | Cancel a subscription that has ended | Success |
+//! | Acknowledge, consume or revoke a purchase whose payment is pending | `400`, `invalidPurchaseState` |
+//! | Refund an order whose payment is pending | `400`, `failedPrecondition` |
+//! | Cancel a subscription again, or one that has ended | Success |
+//! | Cancel a prepaid plan | `400`, `prepaidSubscriptionNotSupported` |
+//! | Revoke with a prorated refund: a prepaid plan, or a subscription that is paused, on hold or in its grace period, or whose latest order was refunded | `400`, `failedPrecondition` |
 //! | Refund an order again, with or without revoking | Success, and nothing more is refunded |
-//! | Revoke or defer a subscription that has ended | `400`, `subscriptionExpired` or `failedPrecondition` |
-//! | Defer a subscription with the `etag` it had before a change | `400`, `failedPrecondition` |
+//! | Refund and revoke an order of a subscription with add-ons | `400`, `failedPrecondition` |
+//! | Revoke, defer or schedule a plan transition for a subscription that has ended | `400`, `subscriptionExpired` or `failedPrecondition` |
+//! | Revoke one item of a subscription again, or once that has ended | Success, and nothing is refunded |
+//! | Revoke a second item that was paid for with the same order | Success, and nothing is revoked |
+//! | Revoke an item that the subscription does not have, or any while it is paused, on hold or in its grace period | `500`, `backendError` |
+//! | Schedule a plan transition where one is scheduled, for a plan without a target, or for an item that has moved to another product | `400`, `failedPrecondition` |
+//! | Cancel a plan transition where none is scheduled, or a definite one | `400`, `failedPrecondition` |
+//! | Make an offer available that has never been active | `400`, `badRequest` |
+//! | Make an offer available again, or take one back that was not available | Success |
+//! | Answer a refund review again, also with another preference | Success |
+//! | Cancel, revoke or defer a subscription, or schedule or cancel its plan transition, with the `etag` it had before a change | `400`, `failedPrecondition` |
 //! | Defer a subscription twice at the same time | `409`, `concurrentUpdate`, for one of the two |
 //!
-//! So a refund, a revocation, a deferral with the same `etag`, or the
-//! acknowledgement of a subscription is not carried out twice when it is sent
-//! again. [`ApiError::is_invalid_purchase_token`] tells the first three rows,
-//! [`ApiError::is_permission_denied`] the fourth, and
-//! [`ApiError::is_concurrent_update`] the last.
+//! So nothing is refunded, revoked, consumed or deferred twice when the same
+//! request is sent again. A consumption then fails as it does for a purchase
+//! that was refunded. Fetch the purchase to tell the two apart: one that was
+//! consumed is still
+//! [purchased](crate::purchases::ProductPurchaseV2::is_purchased). Fetch it too
+//! after the revocation of an item, which may have done nothing: see
+//! [`RevocationContext::item_based_refund`](crate::purchases::RevocationContext::item_based_refund).
+//!
+//! A subscription has another `etag` after each cancellation, and each time an
+//! offer is made available or taken back. Of several cancellations, the last
+//! one counts: see [`Subscriptions::cancel`].
+//!
+//! [`ApiError::is_invalid_purchase_token`] tells the first four rows,
+//! [`ApiError::is_permission_denied`] the fifth, and
+//! [`ApiError::is_concurrent_update`] the last. The `500` for an item comes
+//! each time, though [`ApiError::is_retryable`] is true for it.
 
 mod auth;
 mod call;
@@ -1398,11 +1430,21 @@ impl<'a> Subscriptions<'a> {
     /// Cancels a subscription purchase
     /// (`purchases.subscriptionsv2.cancel`).
     ///
-    /// A cancellation stops the next renewal. It refunds nothing and takes
-    /// nothing back: the user keeps the subscription until it expires.
-    /// `context` says who asked for it, which decides whether the user can
-    /// restore the subscription, and whether the commitment of an installment
-    /// plan is still charged: see [`CancellationType`](crate::purchases::CancellationType).
+    /// A cancellation stops the next renewal, for every item of the
+    /// subscription. It refunds nothing and takes nothing back: the user keeps
+    /// the subscription until it expires. One that is paused or on hold gives
+    /// no access, and expires at once. A prepaid plan does not renew, and
+    /// Google Play refuses to cancel it. `context` says who asked for it, which
+    /// decides whether the user can restore the subscription, and whether the
+    /// commitment of an installment plan is still charged: see
+    /// [`CancellationType`](crate::purchases::CancellationType).
+    ///
+    /// Google Play also accepts this for a subscription that is cancelled
+    /// already, and then the last cancellation counts. The purchase told of its
+    /// type alone, and no notification came. If the user had cancelled in the
+    /// Play Store before, the reason they gave there was gone. So fetch the
+    /// purchase first, and cancel only what is not
+    /// [cancelled](crate::purchases::SubscriptionState::Canceled) yet.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -1458,10 +1500,15 @@ impl<'a> Subscriptions<'a> {
     /// `context` says: in full, for the time that was left, or for one item
     /// of a subscription with add-ons. See [`RevocationContext`].
     ///
-    /// A `SUBSCRIPTION_REVOKED` notification follows. Do not wait for a voided
-    /// purchase: none came for a revocation that refunded the time that was
-    /// left, neither as a notification nor on the
+    /// A `SUBSCRIPTION_REVOKED` notification follows, or
+    /// `SUBSCRIPTION_ITEMS_CHANGED` if other items go on. Do not wait for a
+    /// voided purchase: one came when the revocation refunded the latest order
+    /// in full, and minutes after that of one item. When it refunded the time
+    /// that was left, none came, neither as a notification nor on the
     /// [list](VoidedPurchases::list).
+    ///
+    /// A subscription that is paused, on hold or in its grace period could be
+    /// revoked with a [full refund](RevocationContext::full_refund) only.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -1515,10 +1562,15 @@ impl<'a> Subscriptions<'a> {
     /// Every item of the subscription expires later by the duration
     /// `context` names, and the user keeps the subscription for that time
     /// without being charged. Google's guide speaks of one day to one year
-    /// a call. The answer says when each item expires now.
+    /// a call. The answer says when each item expires now. An item that had
+    /// ended stayed as it was, and the answer left it out.
     ///
     /// A [dry run](DeferralContext::dry_run) answers the same and changes
     /// nothing.
+    ///
+    /// A deferral can stand in the way of the app. With a test card, once a
+    /// subscription was deferred by a day, the Play Store refused each change
+    /// of plan and each top-up that the app asked for.
     ///
     /// ```no_run
     /// use std::time::Duration;
@@ -1570,6 +1622,12 @@ impl<'a> Subscriptions<'a> {
     /// are enough. Google Play refuses the request while a transition of the
     /// item is scheduled or in progress. The answer describes the transition as
     /// it is scheduled.
+    ///
+    /// The purchase keeps its token. If the target is a plan of another product,
+    /// the purchase lists both products from then on: the old one, expired, and
+    /// the new one. The new one was there as soon as the old one had expired, so
+    /// [`items_granting_access`](crate::purchases::SubscriptionPurchaseV2::items_granting_access)
+    /// went from the one to the other without a gap.
     ///
     /// ```no_run
     /// use google_play_billing::Timestamp;
@@ -1677,7 +1735,8 @@ impl<'a> Subscriptions<'a> {
     /// [deactivated](Self::deactivate_offer_targeting), or until 60 days
     /// after the subscription expired. The
     /// [`developer_targeted_offers`](crate::purchases::SubscriptionPurchaseLineItem::developer_targeted_offers)
-    /// of the purchase list what is targeted.
+    /// of the purchase list what is targeted. The purchase has another `etag`
+    /// afterwards, so fetch it before you [defer](Self::defer) it.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -1717,6 +1776,10 @@ impl<'a> Subscriptions<'a> {
 
     /// Takes an offer back from the user of one subscription purchase
     /// (`purchases.subscriptionsv2.deactivateOfferTargeting`).
+    ///
+    /// That succeeds for an offer that was not available too. The purchase has
+    /// another `etag` afterwards in either case, so fetch it before you
+    /// [defer](Self::defer) it.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -1902,6 +1965,9 @@ impl<'a> Products<'a> {
     /// it again (`purchases.products.consume`). This also acknowledges the
     /// purchase.
     ///
+    /// One request is for the whole purchase: the ID of one of its products
+    /// consumed the others too, and a second request was refused.
+    ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
     /// use google_play_billing::purchases::ProductPurchaseV2;
@@ -1914,18 +1980,17 @@ impl<'a> Products<'a> {
     ///     purchase_token: &str,
     /// ) -> Result<(), Error> {
     ///     let products = client.app("com.example.app").products();
-    ///     for item in &purchase.product_line_item {
-    ///         let Some(product_id) = item.product_id.as_deref() else { continue };
-    ///         if product_id == "coins" {
-    ///             // Can be bought again once it is consumed, also if the app has
-    ///             // acknowledged it.
-    ///             if purchase.needs_consumption(product_id) {
-    ///                 products.consume(product_id, purchase_token).await?;
-    ///             }
-    ///         } else if purchase.needs_acknowledgement() {
-    ///             // Is bought once.
-    ///             products.acknowledge(product_id, purchase_token).await?;
-    ///         }
+    ///     let mut items = purchase.product_line_item.iter();
+    ///     let Some(product_id) = items.find_map(|item| item.product_id.as_deref()) else {
+    ///         return Ok(());
+    ///     };
+    ///     if purchase.needs_consumption(|product_id| product_id == "coins") {
+    ///         // Can be bought again once it is consumed, also if the app has
+    ///         // acknowledged it.
+    ///         products.consume(product_id, purchase_token).await?;
+    ///     } else if purchase.needs_acknowledgement() {
+    ///         // Is bought once.
+    ///         products.acknowledge(product_id, purchase_token).await?;
     ///     }
     ///     Ok(())
     /// }
@@ -1972,7 +2037,9 @@ impl<'a> VoidedPurchases<'a> {
     /// refunded and taken back from the user. A refund that left the user
     /// what was bought is not on the list, and neither was a subscription
     /// that was [revoked](Subscriptions::revoke) with a refund of the time it
-    /// had left.
+    /// had left. An order of which one subscription item was revoked is, though
+    /// the other items go on. So fetch the purchase, as for
+    /// [`pages`](Self::pages).
     ///
     /// Google Play lists a voided purchase for 30 days, and a later call
     /// returns it again, so handle each entry once.
@@ -2336,7 +2403,12 @@ impl<'a> Orders<'a> {
     /// The user loses the subscription or the product at once, and a
     /// subscription takes no further payments. A product the app has
     /// already consumed is for the app to take back. A voided purchase
-    /// notification follows.
+    /// notification follows. With the order of a top-up of a prepaid plan the
+    /// user loses the time they had before as well, and only the top-up is
+    /// refunded.
+    ///
+    /// Google Play refuses this for the order of a subscription with add-ons.
+    /// [Revoke](Subscriptions::revoke) that by its purchase token.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
@@ -2368,8 +2440,9 @@ impl<'a> Orders<'a> {
     /// expects the answer within 24 hours. It keeps the first answer to a
     /// notification: a later one is accepted and ignored.
     ///
-    /// The test card that charges back leaves five minutes, and the order was
-    /// refunded then whatever the answer said.
+    /// With the test card that charges back, the order says that it is refunded
+    /// as soon as Google Play asks. The purchase was voided five minutes later,
+    /// whatever the answer said.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};

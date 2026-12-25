@@ -371,10 +371,10 @@ impl ApiError {
     /// - `404` with `unsupportedDocType` or `notFound`, which came for the
     ///   token of a subscription where that of a one-time product belongs, and
     ///   the other way round.
-    /// - `410` with `purchaseTokenNoLongerValid` or
-    ///   `subscriptionNoLongerAvailable`, which the reference lists for a
-    ///   purchase that is no longer kept, such as a subscription that expired
-    ///   more than 60 days ago.
+    /// - `410` with `subscriptionPurchaseNoLongerAvailable`, which came for a
+    ///   subscription that Google Play no longer had. The reference calls it
+    ///   `subscriptionNoLongerAvailable`, for one that expired more than 60
+    ///   days ago, and lists `purchaseTokenNoLongerValid`. Both count as well.
     ///
     /// Any other error may pass and does not count. Nor does one without a
     /// reason, one that gives another reason as well, or one with a reason
@@ -393,6 +393,7 @@ impl ApiError {
             410 => &[
                 "purchaseTokenNoLongerValid",
                 "subscriptionNoLongerAvailable",
+                "subscriptionPurchaseNoLongerAvailable",
             ],
             _ => return false,
         };

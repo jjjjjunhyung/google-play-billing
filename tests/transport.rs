@@ -1757,6 +1757,60 @@ async fn sends_a_fetch_once_if_the_wait_was_left_out() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn keeps_the_wait_of_a_quota_that_ran_out_for_another_token() {
+    /// Gives the first token once, and `token-2` from then on.
+    struct Two(&'static str, AtomicUsize);
+
+    impl TokenSource for Two {
+        fn access_token(&self) -> TokenFuture<'_> {
+            let is_first = self.1.fetch_add(1, Ordering::SeqCst) == 0;
+            let token = if is_first { self.0 } else { "token-2" };
+            Box::pin(std::future::ready(Ok(token.to_owned())))
+        }
+    }
+
+    for (first, asked_for, sent, waited, failed) in [
+        ("token-1", "7", 3, 7, None),
+        // Left to whoever made the call.
+        ("token-1", "31", 2, 0, Some(Some(31))),
+        // The wait spells the token Google refused, and is left out.
+        ("7", "7", 2, 0, Some(None)),
+    ] {
+        let answered = AtomicUsize::new(0);
+        let fake = Fake::answering(move || {
+            Ok(match answered.fetch_add(1, Ordering::SeqCst) {
+                0 => response(401, ""),
+                1 => {
+                    let quota = r#"{ "error": { "errors": [{ "reason": "quotaExceeded" }] } }"#;
+                    let mut answer = response(403, quota);
+                    let wait = http::HeaderValue::from_static(asked_for);
+                    answer.headers_mut().insert("retry-after", wait);
+                    answer
+                }
+                _ => response(200, "{}"),
+            })
+        });
+        let client = Client::with_transport(Shared(Arc::clone(&fake)))
+            .token_source(Two(first, AtomicUsize::new(0)))
+            .fetch_retries(2)
+            .build()
+            .unwrap();
+        let started = tokio::time::Instant::now();
+
+        let fetched = client.app(PACKAGE).subscriptions().get("TOKEN").await;
+
+        let wait = fetched.err().map(|error| {
+            let error = error.as_api_error().unwrap();
+            assert_eq!(error.status, 403);
+            error.retry_after.map(|wait| wait.as_secs())
+        });
+        assert_eq!(wait, failed, "{first} {asked_for}");
+        assert_eq!(fake.requests().len(), sent, "{first} {asked_for}");
+        assert_eq!(started.elapsed().as_secs(), waited, "{first} {asked_for}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn gives_each_request_the_whole_time_limit() {
     let client = Client::with_transport(Silent)
         .token_source(StaticToken::new("test-token"))
