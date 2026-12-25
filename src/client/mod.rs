@@ -190,7 +190,7 @@
 //! | Refund an order whose payment is pending | `400`, `failedPrecondition` |
 //! | Cancel a subscription again, or one that has ended | Success |
 //! | Cancel a prepaid plan | `400`, `prepaidSubscriptionNotSupported` |
-//! | Revoke with a prorated refund: a prepaid plan, or a subscription that is paused, on hold or in its grace period, or whose latest order was refunded | `400`, `failedPrecondition` |
+//! | Revoke with a prorated refund: a prepaid plan, or a subscription that is paused, on hold or in its grace period, whose latest order was refunded, or that has only the time left which a deferral added | `400`, `failedPrecondition` |
 //! | Refund an order again, with or without revoking | Success, and nothing more is refunded |
 //! | Refund and revoke an order of a subscription with add-ons | `400`, `failedPrecondition` |
 //! | Revoke, defer or schedule a plan transition for a subscription that has ended | `400`, `subscriptionExpired` or `failedPrecondition` |
@@ -1507,8 +1507,9 @@ impl<'a> Subscriptions<'a> {
     /// that was left, none came, neither as a notification nor on the
     /// [list](VoidedPurchases::list).
     ///
-    /// A subscription that is paused, on hold or in its grace period could be
-    /// revoked with a [full refund](RevocationContext::full_refund) only.
+    /// A subscription that is paused, on hold or in its grace period, or that
+    /// has only the time left which a deferral added, could be revoked with a
+    /// [full refund](RevocationContext::full_refund) only.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
