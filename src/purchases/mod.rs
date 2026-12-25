@@ -145,8 +145,10 @@
 //!   [subscription](SubscriptionPurchaseV2::account_identifiers)), or by your
 //!   record of an [earlier purchase](SubscriptionPurchaseV2::earlier_purchase_token).
 //! - A one-time product without an order ID, as one that came with a promo code or
-//!   as a Play Games reward, cannot be refunded. Google Play takes it back once it
-//!   has been unacknowledged for three days.
+//!   as a Play Games reward, cannot be refunded. Google Play takes back a reward
+//!   that has been unacknowledged for three days. What a promo code gave can come
+//!   acknowledged already, and is not taken back then: just do not give the
+//!   product. The user cannot buy it again until you consume it.
 //!
 //! # A store in SQL
 //!

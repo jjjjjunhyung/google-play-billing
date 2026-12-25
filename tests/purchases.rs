@@ -668,7 +668,7 @@ fn items_grant_access_while_the_user_owns_them_and_they_have_not_expired() {
     );
 }
 
-/// Google Play makes no order for a purchase with a promo code.
+/// Google says that a purchase with a promo code has no order.
 #[test]
 fn items_without_an_order_grant_access_if_no_item_has_one() {
     let later = "2026-07-01T00:00:00Z";
