@@ -206,8 +206,9 @@ impl RevocationContext {
     /// A revocation that refunds the part of what the user paid that covers
     /// the time the subscription had left. Google Play refuses it for a
     /// prepaid plan, for a subscription that is paused, on hold or in its
-    /// grace period, and for one whose latest order was refunded in full
-    /// already. [`full_refund`](Self::full_refund) takes each of them back.
+    /// grace period, for one whose latest order was refunded in full already,
+    /// and for one that has only the time left which a deferral added.
+    /// [`full_refund`](Self::full_refund) takes each of them back.
     pub fn prorated_refund() -> Self {
         Self {
             prorated_refund: Some(RevocationContextProratedRefund {}),

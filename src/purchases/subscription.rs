@@ -890,10 +890,14 @@ string_enum! {
         /// Confirmed, and not applied yet. A decrease, and an increase the user
         /// can opt out of, came confirmed from the start.
         Confirmed => "CONFIRMED",
-        /// Applied: the user is charged the new price.
+        /// Applied: the user is charged the new price. It came too where that
+        /// payment was declined and the grace period began.
         Applied => "APPLIED",
-        /// The price change was cancelled. When it was the user who cancelled
-        /// the subscription, the change stayed in the state it was in.
+        /// The price change was cancelled, and the user goes on paying the old
+        /// price. It came once the base plan had its old price back and that
+        /// was applied to existing subscribers. When the subscription was
+        /// cancelled, revoked or replaced, the change stayed in the state it
+        /// was in.
         Canceled => "CANCELED",
     }
 }
