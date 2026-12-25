@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ProductPurchaseV2::needs_consumption` tells whether a product that can be
-  bought again is still to be consumed, also when the app has acknowledged the
-  purchase itself. The README and the documentation go by it: they went by
+  bought again is still to be consumed, also when the purchase is acknowledged
+  already: by the app itself, or by Google Play for a promo code redeemed in the
+  Play Store. The README and the documentation go by it: they went by
   `needs_acknowledgement`, and left such a purchase unconsumed, so that the user
   could not buy the product again.
 - `test_util::PushSigner`, with the features `test-util` and `push-auth`, signs
@@ -45,8 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A subscription without an order gives access. Google Play makes no order for a
-  purchase with a promo code, and an active subscription without one had no
+- A subscription without an order gives access. Google says that a purchase with
+  a promo code has none, and an active subscription without one had no
   `items_granting_access`, so it was not to be acknowledged either. If another
   item has an order, an item without one still gives none.
 - A `403` that says that a quota ran out, such as `rateLimitExceeded`, is

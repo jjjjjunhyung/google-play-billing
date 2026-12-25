@@ -132,9 +132,11 @@ impl ProductPurchaseV2 {
     /// purchase that stays unacknowledged for three days, or for five minutes
     /// if it was made with a test card.
     ///
-    /// This is false for a purchase that the app has acknowledged itself, also
-    /// for a product that is still to be consumed: see
-    /// [`needs_consumption`](Self::needs_consumption).
+    /// This is false for a purchase that is acknowledged already, also for a
+    /// product that is still to be consumed: see
+    /// [`needs_consumption`](Self::needs_consumption). The app can have
+    /// acknowledged it itself, and a product from a promo code redeemed in the
+    /// Play Store can come acknowledged.
     pub fn needs_acknowledgement(&self) -> bool {
         self.is_purchased() && self.acknowledgement_state == AcknowledgementState::Pending
     }
