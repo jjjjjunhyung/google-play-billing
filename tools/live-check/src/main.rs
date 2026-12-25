@@ -17,17 +17,28 @@ live-check watch <minutes>
     its notification arrives. Make the test purchases while it runs. Ctrl-C
     ends it before that: the messages go back to the subscription, and the
     run sums up what it found.
-live-check act <cancel|revoke|defer|refund|refund-and-revoke>
+live-check act <action>
     Changes one purchase and checks what became of it: the purchase whose
     fingerprint GPB_ACT_PURCHASE gives. If the run does not come across that
-    purchase, it changes nothing.
+    purchase, it changes nothing. The actions:
+      cancel, revoke, defer   for a subscription
+      revoke-item             for the last item of a subscription with add-ons
+      schedule-transition,    for a subscription on a plan with a transition
+      cancel-transition       target
+      target-offer,           for a subscription and the retention offer that
+      withdraw-offer          GPB_ACT_OFFER names
+      refund,                 for either kind of purchase
+      refund-and-revoke
+    revoke refunds the time that was left. A prepaid plan, and a subscription
+    that is paused, on hold or in its grace period, it refunds in full.
 live-check push-token
     Checks a token Google signed for a service account, as Pub/Sub sends
     with each push of an authenticated push subscription, with the push
     verifier of the crate and Google's public keys. The token has to pass
-    for the audience and the service account given, and be turned away for
-    another audience, for another service account and with a changed
-    signature. Make one, valid for an hour, with
+    for the audience and the service account given, also with another
+    audience beside it, and be turned away for another audience alone, for
+    another service account and with a changed signature. Make one, valid for
+    an hour, with
       gcloud auth print-identity-token --include-email \
         --impersonate-service-account=<email> --audiences=<audience>
     This mode needs only the GPB_PUSH_ settings. It prints neither the
@@ -72,10 +83,13 @@ Settings, as environment variables:
   GPB_PRODUCT_TOKENS        purchase tokens of one-time products to check too
   GPB_ACT_PURCHASE          act: the fingerprint of the purchase to change, as
                             inspect and watch print it
+  GPB_ACT_OFFER             act target-offer and act withdraw-offer: the ID of
+                            the offer
   GPB_ACKNOWLEDGE           inspect and watch: `true` to acknowledge the
                             purchases that need it
   GPB_CONSUME               inspect and watch: product IDs of the one-time
-                            products to consume
+                            products to consume. A purchase of several is
+                            consumed if all of its products are named
   GPB_DECLINE_REFUNDS       watch: `true` to answer each refund review with
                             the suggestion to decline the refund, also that
                             of a purchase that is not a test purchase
@@ -139,9 +153,9 @@ async fn push_token() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let checked = live_check::push::run(&settings, |audience: &str, account: &str| {
+    let checked = live_check::push::run(&settings, |audiences: &[&str], account: &str| {
         PushVerifier::builder()
-            .audience(audience)
+            .audiences(audiences.iter().copied())
             .service_account(account)
             .build()
     })

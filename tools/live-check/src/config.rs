@@ -31,6 +31,9 @@ pub struct Config {
     pub product_tokens: Vec<String>,
     /// The fingerprint of the purchase `act` changes.
     pub act_purchase: Option<String>,
+    /// The ID of the offer `act target-offer` and `act withdraw-offer` are
+    /// about.
+    pub act_offer: Option<String>,
     /// Whether to acknowledge the purchases that still need it.
     pub acknowledge: bool,
     /// Product IDs of the one-time products to consume once purchased.
@@ -77,7 +80,9 @@ pub enum Mode {
 pub enum Action {
     /// Stops the renewals of a subscription.
     Cancel,
-    /// Ends a subscription with a prorated refund.
+    /// Ends a subscription, and refunds the time that was left. A prepaid plan,
+    /// and a subscription that is paused, on hold or in its grace period, is
+    /// refunded in full.
     Revoke,
     /// Puts the renewal of a subscription off by a day.
     Defer,
@@ -85,6 +90,39 @@ pub enum Action {
     Refund,
     /// Refunds the latest order of the purchase and takes it back.
     RefundAndRevoke,
+    /// Takes the last item of a subscription with add-ons back, with its
+    /// refund.
+    RevokeItem,
+    /// Schedules the move of a subscription to the transition target of its
+    /// plan.
+    ScheduleTransition,
+    /// Cancels that move.
+    CancelTransition,
+    /// Makes a retention offer available to the user of a subscription.
+    TargetOffer,
+    /// Takes that offer back.
+    WithdrawOffer,
+}
+
+/// The actions, under the names the command line gives them.
+const ACTIONS: [(&str, Action); 10] = [
+    ("cancel", Action::Cancel),
+    ("revoke", Action::Revoke),
+    ("revoke-item", Action::RevokeItem),
+    ("defer", Action::Defer),
+    ("refund", Action::Refund),
+    ("refund-and-revoke", Action::RefundAndRevoke),
+    ("schedule-transition", Action::ScheduleTransition),
+    ("cancel-transition", Action::CancelTransition),
+    ("target-offer", Action::TargetOffer),
+    ("withdraw-offer", Action::WithdrawOffer),
+];
+
+impl Action {
+    /// Whether the action is about an offer, which the settings have to name.
+    pub fn is_about_an_offer(self) -> bool {
+        matches!(self, Self::TargetOffer | Self::WithdrawOffer)
+    }
 }
 
 /// The two kinds of purchase.
@@ -106,15 +144,14 @@ impl Mode {
                 Ok(minutes @ 1..=300_u64) => Ok(Self::Watch(Duration::from_secs(minutes * 60))),
                 _ => Err("watch takes a number of minutes from 1 to 300".to_owned()),
             },
-            ["act", "cancel"] => Ok(Self::Act(Action::Cancel)),
-            ["act", "revoke"] => Ok(Self::Act(Action::Revoke)),
-            ["act", "defer"] => Ok(Self::Act(Action::Defer)),
-            ["act", "refund"] => Ok(Self::Act(Action::Refund)),
-            ["act", "refund-and-revoke"] => Ok(Self::Act(Action::RefundAndRevoke)),
-            ["act", _] => Err(
-                "the action is `cancel`, `revoke`, `defer`, `refund` or `refund-and-revoke`"
-                    .to_owned(),
-            ),
+            ["act", wanted] => ACTIONS
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, action)| Self::Act(*action))
+                .ok_or_else(|| {
+                    let names = ACTIONS.map(|(name, _)| format!("`{name}`"));
+                    format!("the action is one of {}", names.join(", "))
+                }),
             _ => Err("expected `inspect`, `watch <minutes>` or `act <action>`".to_owned()),
         }
     }
@@ -140,6 +177,7 @@ impl Config {
             subscription_tokens: Vec::new(),
             product_tokens: Vec::new(),
             act_purchase: None,
+            act_offer: None,
             acknowledge: false,
             consume: Vec::new(),
             decline_refunds: false,
@@ -209,6 +247,9 @@ impl Config {
                 );
             }
             config.act_purchase = Some(purchase);
+        }
+        if matches!(mode, Mode::Act(action) if action.is_about_an_offer()) {
+            config.act_offer = read("GPB_ACT_OFFER").map(|offer| offer.trim().to_owned());
         }
         config.subscription_tokens = list("GPB_SUBSCRIPTION_TOKENS");
         config.product_tokens = list("GPB_PRODUCT_TOKENS");
@@ -349,6 +390,9 @@ mod tests {
             args(&["act", "refund-and-revoke"]),
             Ok(Mode::Act(Action::RefundAndRevoke))
         );
+        for (name, action) in ACTIONS {
+            assert_eq!(args(&["act", name]), Ok(Mode::Act(action)));
+        }
         for wrong in [
             &[][..],
             &["watch"],
@@ -373,6 +417,25 @@ mod tests {
         ] {
             let message = args(wrong).expect_err("the arguments are wrong");
             assert!(!message.contains("secret"), "{message}");
+        }
+    }
+
+    #[test]
+    fn reads_the_offer_only_for_an_action_that_is_about_one() {
+        let fingerprint = "0123456789abcdef".repeat(4);
+        for (_, action) in ACTIONS {
+            let config = env_of(
+                Mode::Act(action),
+                &[
+                    ("GPB_PACKAGE_NAME", "com.example.app"),
+                    ("GPB_ACCESS_TOKEN", "t"),
+                    ("GPB_ACT_PURCHASE", &fingerprint),
+                    ("GPB_ACT_OFFER", " stay-for-less\n"),
+                ],
+            )
+            .unwrap_or_else(|message| panic!("{message}"));
+            let expected = action.is_about_an_offer().then_some("stay-for-less");
+            assert_eq!(config.act_offer.as_deref(), expected, "{action:?}");
         }
     }
 

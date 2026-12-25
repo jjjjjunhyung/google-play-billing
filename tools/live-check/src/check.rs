@@ -11,10 +11,12 @@ use google_play_billing::Timestamp;
 use google_play_billing::client::{self, Client, StaticToken, VoidedPurchasesQuery};
 use google_play_billing::orders::{Order, OrderState, OrdersReviewRefundRequest, RefundPreference};
 use google_play_billing::purchases::{
-    AcknowledgementState, CancellationContext, CancellationType, ConsumptionState,
-    DeferSubscriptionPurchaseResponse, DeferralContext, ExternalAccountIdentifiers,
-    ExternalAccountIds, ProductPurchaseV2, RevocationContext, SubscriptionPurchaseV2,
-    SubscriptionPurchasesAcknowledgeRequest, SubscriptionState, VoidedPurchasesListResponse,
+    AcknowledgementState, CancelPlanTransitionRequest, CancellationContext, CancellationType,
+    ConsumptionState, DeferSubscriptionPurchaseResponse, DeferralContext,
+    ExternalAccountIdentifiers, ExternalAccountIds, PlanTransitionDetails, ProductPurchaseV2,
+    RevocationContext, SchedulePlanTransitionRequest, SubscriptionPurchaseLineItem,
+    SubscriptionPurchaseV2, SubscriptionPurchasesAcknowledgeRequest, SubscriptionState,
+    TransitionState, VoidedPurchasesListResponse,
 };
 use google_play_billing::rtdn::{
     DeveloperNotification, Notification, PendingRefundReviewNotification, PushEnvelope,
@@ -30,7 +32,7 @@ use tokio::time::Instant;
 use crate::config::{Action, Config, Credentials, Mode, Target};
 use crate::google::{Failure, LONGEST_LEASE, Raw, Received, reason_name, status_name};
 use crate::report::{NOTIFICATION, Report, is_known_constant, place};
-use crate::shape::member;
+use crate::shape::{is_between, member};
 
 const SUBSCRIPTION_GET: &str = "purchases.subscriptionsv2.get";
 const PRODUCT_GET: &str = "purchases.productsv2.getproductpurchasev2";
@@ -45,6 +47,10 @@ const DEAD_LETTER: &str = "Pub/Sub: the subscription has a dead-letter policy, u
 const STOPPED: &str = "stopped before its time";
 /// A day, which is by how much `act defer` defers.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How far ahead `act schedule-transition` asks for the move. Google Play
+/// wants 30 days, and 10 minutes for a purchase of a license tester.
+const TRANSITION_AHEAD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
+const TEST_TRANSITION_AHEAD: Duration = Duration::from_secs(11 * 60);
 
 /// Runs the checker and returns what it found. The error is a setting that
 /// kept the run from starting.
@@ -74,6 +80,10 @@ pub async fn run_until(
                 "GPB_ACT_PURCHASE is not set: act changes the one purchase it names".to_owned(),
             );
         }
+    }
+    if matches!(mode, Mode::Act(action) if action.is_about_an_offer()) && config.act_offer.is_none()
+    {
+        return Err("GPB_ACT_OFFER is not set: it names the offer the action is about".to_owned());
     }
     let mut session = Session::open(config)?;
     match mode {
@@ -304,10 +314,16 @@ impl Session {
                 let Ok(before) = self.subscription(token, IfGone::Fail).await else {
                     return;
                 };
-                let active = matches!(
-                    before.subscription_state,
-                    SubscriptionState::Active | SubscriptionState::InGracePeriod
-                );
+                let active = match before.subscription_state {
+                    SubscriptionState::Active | SubscriptionState::InGracePeriod => true,
+                    // A user can cancel first and ask for the money back later.
+                    SubscriptionState::Canceled => action == Action::Revoke,
+                    // It would go on once it is paid for or resumed.
+                    SubscriptionState::OnHold | SubscriptionState::Paused => {
+                        matches!(action, Action::Cancel | Action::Revoke)
+                    }
+                    _ => false,
+                };
                 match action {
                     Action::Refund | Action::RefundAndRevoke => {
                         if let Some(order_id) = self.latest_order(&before).await {
@@ -320,7 +336,12 @@ impl Session {
                         .finding("act: the subscription is not active, so nothing was changed"),
                     Action::Cancel => self.cancel(token, &before).await,
                     Action::Revoke => self.revoke(token, &before).await,
+                    Action::RevokeItem => self.revoke_item(token, &before).await,
                     Action::Defer => self.defer(token, &before).await,
+                    Action::ScheduleTransition => self.schedule_transition(token, &before).await,
+                    Action::CancelTransition => self.cancel_transition(token, &before).await,
+                    Action::TargetOffer => self.target_offer(token, true).await,
+                    Action::WithdrawOffer => self.target_offer(token, false).await,
                 }
             }
             ([], [token]) => {
@@ -338,7 +359,7 @@ impl Session {
                     ),
                     _ => self
                         .report
-                        .finding("act: only a subscription can be cancelled, revoked or deferred"),
+                        .finding("act: a one-time product can only be refunded"),
                 }
             }
             _ => self.report.finding(
@@ -728,6 +749,17 @@ impl Session {
             .find_map(|item| item.product_id.clone());
         let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
         let app = client.app(&package_name);
+        let is_named = |product_id: &str| self.config.consume.iter().any(|one| one == product_id);
+        let to_consume = purchase.needs_consumption(is_named);
+        // One request would consume the others too.
+        let names_one = purchase
+            .product_line_item
+            .iter()
+            .any(|item| item.product_id.as_deref().is_some_and(is_named));
+        if names_one && !to_consume && purchase.needs_consumption(|_| true) {
+            self.report
+                .say("  not consumed: GPB_CONSUME does not name all of its products");
+        }
         let is_consumed = |purchase: &ProductPurchaseV2, product_id: &str| {
             purchase.product_line_item.iter().any(|item| {
                 item.product_id.as_deref() == Some(product_id)
@@ -737,10 +769,7 @@ impl Session {
             })
         };
         match product_id {
-            Some(product_id)
-                if self.config.consume.contains(&product_id)
-                    && purchase.needs_consumption(|id| id == product_id) =>
-            {
+            Some(product_id) if to_consume => {
                 let method = "purchases.products.consume";
                 let consumed_now = app.products().consume(&product_id, token);
                 match bounded(self.config.call_timeout, consumed_now).await {
@@ -968,7 +997,11 @@ impl Session {
     {
         // A run with many purchases to look at spends its time here.
         self.renew_leases().await;
-        for attempt in 0..2 {
+        // What Google sent and what the client then returned, if it was
+        // something else.
+        let mut unequal: Option<(T, T)> = None;
+        let mut explained = true;
+        for attempt in 0..3 {
             let body = match self.raw.get(url.clone()).await {
                 Ok(body) => body,
                 Err(Failure::Status(code @ (404 | 410), _)) if if_gone == IfGone::Skip => {
@@ -995,6 +1028,26 @@ impl Session {
                     return Err(Miss::Failed);
                 }
             };
+            if let Some((before, between)) = &unequal {
+                explained &= changed_meanwhile(before, between, &typed);
+            }
+            // The client was asked twice, and this answer only shows what
+            // changes between two of them.
+            if attempt == 2 {
+                if !explained {
+                    self.report.failed(
+                        method,
+                        "the client returns something else than the answer parses to",
+                    );
+                    return Err(Miss::Failed);
+                }
+                self.report.examine(method, &original, &typed);
+                self.report.skipped(
+                    method,
+                    "each answer is another one, so what changes between them was not compared",
+                );
+                return Ok(typed);
+            }
             match bounded(self.config.call_timeout, through_crate()).await {
                 Ok(other) if other == typed => {
                     self.report.examine(method, &original, &typed);
@@ -1002,17 +1055,11 @@ impl Session {
                     return Ok(typed);
                 }
                 // The resource may have changed, or gone, between the two
-                // requests. The next round tells.
-                Ok(_) if attempt == 0 => {}
+                // requests. The next round tells. While Google Play renews a
+                // subscription, each answer has another expiry time.
+                Ok(other) => unequal = Some((typed, other)),
                 Err(Refusal::Client(client::Error::Api(error)))
                     if attempt == 0 && (error.is_not_found() || error.is_gone()) => {}
-                Ok(_) => {
-                    self.report.failed(
-                        method,
-                        "the client returns something else than the answer parses to",
-                    );
-                    return Err(Miss::Failed);
-                }
                 Err(error) => {
                     let why = format!(
                         "the client failed where the plain request worked: {}",
@@ -1062,11 +1109,20 @@ impl Session {
         latest.map(|(_, order_id)| order_id)
     }
 
-    /// Stops the renewals of a subscription.
+    /// Stops the renewals of a subscription. One that is paused or on hold
+    /// gives no access that it could keep until it expires, so it ends.
     async fn cancel(&mut self, token: &str, before: &SubscriptionPurchaseV2) {
         let method = "purchases.subscriptionsv2.cancel";
         let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
-        let context = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+        let ends = matches!(
+            before.subscription_state,
+            SubscriptionState::OnHold | SubscriptionState::Paused
+        );
+        let mut context = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
+        if ends {
+            // Google Play refuses it if the user has paid or resumed meanwhile.
+            context.etag.clone_from(&before.etag);
+        }
         let cancelled = client
             .app(&package_name)
             .subscriptions()
@@ -1085,6 +1141,11 @@ impl Session {
             constant(&after.subscription_state),
         );
         self.report.say(format!("{method}  {was} -> {is}"));
+        let expected = if ends {
+            SubscriptionState::Expired
+        } else {
+            SubscriptionState::Canceled
+        };
         // A subscription that is paid in instalments stays active until they
         // are paid, with the cancellation pending.
         let pending = after.line_items.iter().any(|item| {
@@ -1093,18 +1154,35 @@ impl Session {
                 .and_then(|plan| plan.installment_details.as_ref())
                 .is_some_and(|plan| plan.pending_cancellation.is_some())
         });
-        if after.subscription_state != SubscriptionState::Canceled && !pending {
+        if after.subscription_state != expected && !pending {
             self.report.finding(format!(
                 "{method}: the purchase is {is} afterwards, and no cancellation is pending"
             ));
         }
     }
 
-    /// Ends a subscription with a prorated refund.
+    /// Ends a subscription, and refunds the time that was left. Google Play
+    /// refuses that for a prepaid plan, and for a subscription that is paused,
+    /// on hold or in its grace period. Those are refunded in full.
     async fn revoke(&mut self, token: &str, before: &SubscriptionPurchaseV2) {
         let method = "purchases.subscriptionsv2.revoke";
         let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
-        let context = RevocationContext::prorated_refund();
+        let prepaid = before
+            .line_items
+            .iter()
+            .any(|item| item.prepaid_plan.is_some());
+        let paid_for = matches!(
+            before.subscription_state,
+            SubscriptionState::Active | SubscriptionState::Canceled
+        );
+        let context = if paid_for && !prepaid {
+            RevocationContext::prorated_refund()
+        } else {
+            // Google Play refuses it if the user has paid meanwhile.
+            let mut context = RevocationContext::full_refund();
+            context.etag.clone_from(&before.etag);
+            context
+        };
         let revoked = client
             .app(&package_name)
             .subscriptions()
@@ -1129,8 +1207,195 @@ impl Session {
         }
     }
 
+    /// Takes the last item of a subscription with add-ons back, with its
+    /// refund. The other items have to stay.
+    async fn revoke_item(&mut self, token: &str, before: &SubscriptionPurchaseV2) {
+        let method = "purchases.subscriptionsv2.revoke, for one item";
+        let last = before.line_items.last();
+        let last = last.and_then(|item| item.product_id.as_deref());
+        // A deferred change of plan has two items too, and one gives access.
+        let given = products(before);
+        let product_id =
+            last.filter(|last| given.contains(last) && given.iter().any(|product| product != last));
+        let Some(product_id) = product_id else {
+            self.report.finding(format!(
+                "{method}: the last item and another one do not both give access, so nothing was changed"
+            ));
+            return;
+        };
+        let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
+        let context = RevocationContext::item_based_refund(product_id);
+        let revoked = client
+            .app(&package_name)
+            .subscriptions()
+            .revoke(token, &context);
+        if let Err(error) = bounded(self.config.call_timeout, revoked).await {
+            self.report.failed(method, &describe(&error));
+            return;
+        }
+        self.report.worked(method);
+        let Ok(after) = self.subscription(token, IfGone::Fail).await else {
+            return;
+        };
+        let left = products(&after);
+        if left.contains(&product_id) {
+            self.report
+                .finding(format!("{method}: the item still gives access afterwards"));
+        } else if given
+            .iter()
+            .any(|product| *product != product_id && !left.contains(product))
+        {
+            self.report
+                .finding(format!("{method}: another item gives no access afterwards"));
+        } else {
+            self.report.say(format!(
+                "{method}  the item gives no access any more, and the others do"
+            ));
+        }
+    }
+
+    /// Schedules the move of an item to the transition target of its plan, for
+    /// about as soon as Google Play allows, in the way that can be cancelled.
+    async fn schedule_transition(&mut self, token: &str, before: &SubscriptionPurchaseV2) {
+        let method = "purchases.subscriptionsv2.schedulePlanTransition";
+        let Some((product_id, was)) = transitions(before).next() else {
+            self.report.finding(format!(
+                "{method}: no item of the purchase is on a plan with a transition target"
+            ));
+            return;
+        };
+        let ahead = if before.test_purchase.is_some() {
+            TEST_TRANSITION_AHEAD
+        } else {
+            TRANSITION_AHEAD
+        };
+        let request =
+            SchedulePlanTransitionRequest::tentative(product_id, Timestamp::now() + ahead);
+        let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
+        let app = client.app(&package_name);
+        let scheduled = app
+            .subscriptions()
+            .schedule_plan_transition(token, &request);
+        let answer = match bounded(self.config.call_timeout, scheduled).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.report.failed(method, &describe(&error));
+                return;
+            }
+        };
+        self.report.worked(method);
+        let Ok(after) = self.subscription(token, IfGone::Fail).await else {
+            return;
+        };
+        let is = transition_of(&after, product_id);
+        self.report.say(format!(
+            "{method}  {} -> {}",
+            standing(Some(was)),
+            standing(is)
+        ));
+        if !is.is_some_and(is_under_way) {
+            self.report.finding(format!(
+                "{method}: the transition is {} afterwards",
+                standing(is)
+            ));
+        } else if is != answer.plan_transition_details.as_ref() {
+            self.report.finding(format!(
+                "{method}: the purchase tells of another transition than the answer"
+            ));
+        }
+    }
+
+    /// Cancels the transition of an item.
+    async fn cancel_transition(&mut self, token: &str, before: &SubscriptionPurchaseV2) {
+        let method = "purchases.subscriptionsv2.cancelPlanTransition";
+        let Some((product_id, was)) = transitions(before).next() else {
+            self.report.finding(format!(
+                "{method}: no item of the purchase is on a plan with a transition target"
+            ));
+            return;
+        };
+        let request = CancelPlanTransitionRequest::new(product_id);
+        let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
+        let cancelled = client
+            .app(&package_name)
+            .subscriptions()
+            .cancel_plan_transition(token, &request);
+        if let Err(error) = bounded(self.config.call_timeout, cancelled).await {
+            self.report.failed(method, &describe(&error));
+            return;
+        }
+        self.report.worked(method);
+        let Ok(after) = self.subscription(token, IfGone::Fail).await else {
+            return;
+        };
+        let is = transition_of(&after, product_id);
+        self.report.say(format!(
+            "{method}  {} -> {}",
+            standing(Some(was)),
+            standing(is)
+        ));
+        if is.is_some_and(is_under_way) {
+            self.report.finding(format!(
+                "{method}: the transition is {} afterwards",
+                standing(is)
+            ));
+        }
+    }
+
+    /// Makes the offer the settings name available to the user of a
+    /// subscription, or takes it back.
+    async fn target_offer(&mut self, token: &str, available: bool) {
+        let method = if available {
+            "purchases.subscriptionsv2.activateOfferTargeting"
+        } else {
+            "purchases.subscriptionsv2.deactivateOfferTargeting"
+        };
+        let Some(offer_id) = self.config.act_offer.clone() else {
+            return;
+        };
+        let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
+        let app = client.app(&package_name);
+        let timeout = self.config.call_timeout;
+        let answered = if available {
+            let subscriptions = app.subscriptions();
+            bounded(
+                timeout,
+                subscriptions.activate_offer_targeting(token, &offer_id),
+            )
+            .await
+        } else {
+            let subscriptions = app.subscriptions();
+            bounded(
+                timeout,
+                subscriptions.deactivate_offer_targeting(token, &offer_id),
+            )
+            .await
+        };
+        if let Err(error) = answered {
+            self.report.failed(method, &describe(&error));
+            return;
+        }
+        self.report.worked(method);
+        let Ok(after) = self.subscription(token, IfGone::Fail).await else {
+            return;
+        };
+        let targeted = after
+            .line_items
+            .iter()
+            .flat_map(|item| &item.developer_targeted_offers)
+            .any(|offer| offer.offer_id.as_ref() == Some(&offer_id));
+        let is = if targeted { "has" } else { "does not have" };
+        self.report
+            .say(format!("{method}  the purchase {is} the offer"));
+        if targeted != available {
+            self.report
+                .finding(format!("{method}: the purchase {is} the offer afterwards"));
+        }
+    }
+
     /// Defers the renewal by a day: as a dry run, which has to change
-    /// nothing, and then for real, which has to move every item by a day.
+    /// nothing, and then for real, which has to move every item by a day but
+    /// the ones that have ended.
     async fn defer(&mut self, token: &str, before: &SubscriptionPurchaseV2) {
         let method = "purchases.subscriptionsv2.defer";
         let (client, package_name) = (self.client.clone(), self.config.package_name.clone());
@@ -1140,16 +1405,17 @@ impl Session {
                 .finding(format!("{method}: the purchase has no etag to defer with"));
             return;
         };
-        let was = expiries(before);
-        if was.is_empty() {
+        let (ended, running): (Vec<_>, Vec<_>) =
+            before.line_items.iter().partition(|item| has_ended(item));
+        if running.is_empty() {
             self.report
                 .finding(format!("{method}: the purchase has no item to defer"));
             return;
         }
         // What the items have to become: the same products, a day later.
-        let expected: Option<Vec<Expiry>> = was
-            .iter()
-            .map(|(product, at)| Some((product.clone(), Some(at.as_ref()?.checked_add(DAY).ok()?))))
+        let expected: Option<Vec<Expiry>> = expiries(running)
+            .into_iter()
+            .map(|(product, at)| Some((product, Some(at?.checked_add(DAY).ok()?))))
             .collect();
         let Some(mut expected) = expected else {
             self.report.finding(format!(
@@ -1172,7 +1438,7 @@ impl Session {
         let Ok(unchanged) = self.subscription(token, IfGone::Fail).await else {
             return;
         };
-        if expiries(&unchanged) != was {
+        if expiries(&unchanged.line_items) != expiries(&before.line_items) {
             self.report.finding(format!(
                 "{method}: the dry run changed when the purchase expires"
             ));
@@ -1197,7 +1463,9 @@ impl Session {
         let Ok(after) = self.subscription(token, IfGone::Fail).await else {
             return;
         };
-        if expiries(&after) != expected {
+        let mut afterwards = [expected.clone(), expiries(ended)].concat();
+        afterwards.sort();
+        if expiries(&after.line_items) != afterwards {
             self.report.finding(format!(
                 "{method}: not every item of the purchase expires a day later afterwards"
             ));
@@ -1387,12 +1655,21 @@ fn refunds(order: &Order) -> impl PartialEq + '_ {
 /// A product of a subscription and when the item of it expires.
 type Expiry = (Option<String>, Option<Timestamp>);
 
-/// When each item of a subscription expires, in an order that does not
-/// depend on the order of the items.
-fn expiries(purchase: &SubscriptionPurchaseV2) -> Vec<Expiry> {
-    let mut expiries: Vec<Expiry> = purchase
-        .line_items
-        .iter()
+/// Whether an item of a subscription that goes on has ended, such as an add-on
+/// that was removed, or an item that moved to a plan of another product. It
+/// stays in the purchase.
+fn has_ended(item: &SubscriptionPurchaseLineItem) -> bool {
+    let renews = item
+        .auto_renewing_plan
+        .as_ref()
+        .is_none_or(|plan| plan.auto_renew_enabled);
+    !renews && item.expiry_time.is_some_and(|at| at <= Timestamp::now())
+}
+
+/// When each of `items` expires, in an order that does not depend on theirs.
+fn expiries<'a>(items: impl IntoIterator<Item = &'a SubscriptionPurchaseLineItem>) -> Vec<Expiry> {
+    let mut expiries: Vec<Expiry> = items
+        .into_iter()
         .map(|item| (item.product_id.clone(), item.expiry_time))
         .collect();
     expiries.sort();
@@ -1409,6 +1686,59 @@ fn answered(answer: &DeferSubscriptionPurchaseResponse) -> Vec<Expiry> {
         .collect();
     expiries.sort();
     expiries
+}
+
+/// The products a subscription gives access to, in the order of its items.
+fn products(purchase: &SubscriptionPurchaseV2) -> Vec<&str> {
+    purchase
+        .items_granting_access()
+        .filter_map(|item| item.product_id.as_deref())
+        .collect()
+}
+
+/// Whether what the client returned `between` two answers of Google Play is
+/// not the one `before` it because the purchase was changing.
+fn changed_meanwhile<T: Serialize>(before: &T, between: &T, after: &T) -> bool {
+    let value = |answer: &T| serde_json::to_value(answer).unwrap_or_default();
+    let (before, between, after) = (value(before), value(between), value(after));
+    between != before && is_between(&before, &between, &after)
+}
+
+/// The items on a plan with a transition target, by their product IDs, and
+/// what the purchase tells of the transition of each.
+fn transitions(
+    purchase: &SubscriptionPurchaseV2,
+) -> impl Iterator<Item = (&str, &PlanTransitionDetails)> {
+    purchase.line_items.iter().filter_map(|item| {
+        let plan = item.auto_renewing_plan.as_ref()?;
+        let details = plan.plan_transition_details.as_ref()?;
+        Some((item.product_id.as_deref()?, details))
+    })
+}
+
+fn transition_of<'a>(
+    purchase: &'a SubscriptionPurchaseV2,
+    product_id: &str,
+) -> Option<&'a PlanTransitionDetails> {
+    transitions(purchase).find_map(|(id, details)| (id == product_id).then_some(details))
+}
+
+/// Whether a transition is still to come.
+fn is_under_way(details: &PlanTransitionDetails) -> bool {
+    details.transition_info.as_ref().is_some_and(|info| {
+        matches!(
+            info.transition_state,
+            TransitionState::Scheduled | TransitionState::InProgress
+        )
+    })
+}
+
+/// Where a transition stands, as it can be printed.
+fn standing(details: Option<&PlanTransitionDetails>) -> String {
+    match details.and_then(|details| details.transition_info.as_ref()) {
+        Some(info) => constant(&info.transition_state),
+        None => "not scheduled".to_owned(),
+    }
 }
 
 /// A constant as it can be printed: one the API revision lists. What Google

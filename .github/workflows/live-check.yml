@@ -21,7 +21,17 @@ on:
         description: "act: the change to make to the purchase that the secret GPB_ACT_PURCHASE names"
         type: choice
         default: cancel
-        options: [cancel, revoke, defer, refund, refund-and-revoke]
+        options:
+          - cancel
+          - revoke
+          - revoke-item
+          - defer
+          - refund
+          - refund-and-revoke
+          - schedule-transition
+          - cancel-transition
+          - target-offer
+          - withdraw-offer
       acknowledge:
         description: "inspect and watch: acknowledge the purchases that need it"
         type: boolean
@@ -93,6 +103,7 @@ jobs:
           GPB_SERVICE_ACCOUNT_KEY: ${{ secrets.GPB_SERVICE_ACCOUNT_KEY }}
           GPB_PUBSUB_SUBSCRIPTION: ${{ secrets.GPB_PUBSUB_SUBSCRIPTION }}
           GPB_ACT_PURCHASE: ${{ secrets.GPB_ACT_PURCHASE }}
+          GPB_ACT_OFFER: ${{ vars.GPB_ACT_OFFER }}
           GPB_ACKNOWLEDGE: ${{ inputs.acknowledge }}
           ACTION: ${{ inputs.action }}
         run: target/debug/live-check act "$ACTION"
