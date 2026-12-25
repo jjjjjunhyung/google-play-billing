@@ -224,8 +224,8 @@ next:
 - [External transactions](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ExternalTransactions.html)
 - [Testing your code](https://docs.rs/google-play-billing/latest/google_play_billing/test_util/index.html), with a stand-in for
   Google Play
-- [Your own HTTP client](https://docs.rs/google-play-billing/latest/google_play_billing/client/trait.Transport.html), for a proxy
-  or metrics
+- [A proxy, or certificates of your own](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ReqwestTransportBuilder.html)
+- [Your own HTTP client](https://docs.rs/google-play-billing/latest/google_play_billing/client/trait.Transport.html), or metrics
 - [Answers as Google sent them](https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.Call.html)
 
 ## Scope
