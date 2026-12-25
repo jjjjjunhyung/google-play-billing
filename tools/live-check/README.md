@@ -168,12 +168,13 @@ version of the crate first, and the API revision the crate mirrors:
 | Resubscribed | After it expired, in the Play Store | `outOfAppPurchaseContext` until acknowledged, and then the account IDs | As expected, under a new token without a linked one | 1.0.0, 2026-12-25 |
 | Paused | In the Play Store | `SUBSCRIPTION_PAUSED` without access | As expected. `pausedStateContext` is there from the moment the pause is asked for, and `SUBSCRIPTION_RECOVERED` comes when it ends by itself | 1.0.0, 2026-12-25 |
 | Price lowered | A lower price for the subscription, in Play Billing Lab | `priceChangeDetails` with `SUBSCRIPTION_PRICE_CHANGE_UPDATED`, and the new price from the next renewal | As expected. Confirmed at once | 1.0.0, 2026-12-25 |
-| Price raised | A higher price there, accepted in the Play Store | The same, and nothing changes before the user accepts it | As expected: outstanding, confirmed, then applied. `SUBSCRIPTION_PRICE_CHANGE_CONFIRMED`, which Google calls deprecated, came too | 1.0.0, 2026-12-25 |
+| Price raised | A higher price there, accepted in the Play Store | The same, and nothing changes before the user accepts it | As expected: outstanding, confirmed, then applied. `SUBSCRIPTION_PRICE_CHANGE_CONFIRMED`, which Google calls deprecated, came too. Where the payment of the higher price was declined, the change was applied all the same, and the grace period began | 1.0.0, 2026-12-26 |
 | Price raised, not accepted | The same, left alone | The subscription ends | As expected, at the renewal the new price would have started with. The price change stayed outstanding | 1.0.0, 2026-12-25 |
+| Price raised and taken back | A higher price for the base plan in Play Console, applied to existing subscribers, and then the same with the old price | Outstanding, then cancelled, and the old price at the next renewal | As expected, with `SUBSCRIPTION_PRICE_CHANGE_UPDATED` for each. The higher price did not show for two hours, while the next payment was a day or more away. It came within seconds once Play Billing Lab renewed the subscription | 1.0.0, 2026-12-26 |
 | Installments | A base plan with installments, and Brazil as the country in Play Billing Lab | `installmentDetails`, with one payment fewer to come after each renewal | As expected. After the last one that the user is committed to, it was absent. Where the commitment starts again, it stayed, with no payment to come, and the next payment began to count anew | 1.0.0, 2026-12-25 |
 | Installments, cancelled | `act cancel`, or in the Play Store | `SUBSCRIPTION_CANCELLATION_SCHEDULED`, and `pendingCancellation` on a purchase that stays active until all of them are paid | As expected. The user can take it back. Between the last payment and the end, nothing in the purchase told of the cancellation, unless the commitment starts again: then it stayed pending. With no payment to come it was not pending but `SUBSCRIPTION_CANCELED`, with access until it expires | 1.0.0, 2026-12-25 |
-| Deferred | `act defer` | A later expiry | As expected | 1.0.0, 2026-12-25 |
-| Revoked | `act revoke`, also after a cancellation | `SUBSCRIPTION_REVOKED`, expired, the refund on the order | As expected. No voided purchase. Google Play does not refund only the time that was left while the subscription is paused, on hold or in its grace period, so `act revoke` refunds it in full then. Nor does it once the latest order was refunded in full. `act revoke` asks for it all the same and fails, where a revocation with a full refund works | 1.0.0, 2026-12-25 |
+| Deferred | `act defer` | A later expiry | As expected. A higher price that was to come moved to the later payment | 1.0.0, 2026-12-26 |
+| Revoked | `act revoke`, also after a cancellation | `SUBSCRIPTION_REVOKED`, expired, the refund on the order | As expected. No voided purchase. Google Play does not refund only the time that was left while the subscription is paused, on hold or in its grace period, so `act revoke` refunds it in full then. Nor does it once the latest order was refunded in full, or once only the time that `act defer` added is left. `act revoke` asks for it all the same and fails, where a revocation with a full refund works | 1.0.0, 2026-12-26 |
 | Refunded | `act refund` | The refund on the order | As expected. No notification and no voided purchase | 1.0.0, 2026-12-25 |
 | Refunded and revoked | `act refund-and-revoke` | A voided purchase, the refund on the order | As expected | 1.0.0, 2026-12-25 |
 | Two subscriptions in one purchase | Collect them in the test app, and buy them together | One purchase with a line item for each | As expected. They renew with one order, and `act defer` and `act cancel` cover both | 1.0.0, 2026-12-25 |
@@ -199,7 +200,7 @@ speaks for it:
   code, which the payment sheet of a license tester has no field for;
 - a refund of some of several by their number, which Play Console does not
   offer;
-- a price change that was cancelled, and a refund that is still pending;
+- a refund that is still pending;
 - `SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED`, as told above.
 
 `push-token` needs none of this: it checks a token Google signed for a service

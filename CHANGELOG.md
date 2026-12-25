@@ -61,8 +61,9 @@ revocations and promo codes.
 - The documentation of `Subscriptions::revoke` and `RevocationContext` says what
   Google Play leaves undone or refuses. Of two items paid for with one order it
   revoked only the first, though it answered the request for the second with a
-  success too. For a subscription that was paused, on hold or in its grace period
-  it took no request but one with a full refund.
+  success too. For a subscription that was paused, on hold or in its grace period,
+  or that had only the time left which a deferral had added, it took no request
+  but one with a full refund.
 - The documentation of `VoidedRefundType` names a value that Google's reference
   does not list. It is `3`, and came for an order of which one item had been
   revoked.
@@ -70,8 +71,8 @@ revocations and promo codes.
   pending, or was declined or cancelled, and that the expiry time moves on while
   Google Play renews a subscription.
 - The documentation of `purchases` says how a price change, a plan transition and
-  an installment plan show from one renewal to the next, and that a reward comes
-  without the account ID of the app.
+  an installment plan show from one renewal to the next, when a price change is
+  cancelled, and that a reward comes without the account ID of the app.
 - `SECURITY.md` says that fixes come out for the latest minor version only.
 
 ### Fixed
