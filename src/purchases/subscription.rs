@@ -164,9 +164,9 @@ impl SubscriptionPurchaseV2 {
     /// An item is the user's once it has a
     /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
     /// that is not empty: a purchase lists the product that is to replace an
-    /// item before the user owns it. Google Play makes no order for a purchase
-    /// with a promo code, so if no item of the purchase has that ID, a missing
-    /// one does not count. An item has expired once its
+    /// item before the user owns it. A purchase can have no order at all, as
+    /// Google says of those with a promo code, so if no item of the purchase
+    /// has that ID, a missing one does not count. An item has expired once its
     /// [`expiry_time`](SubscriptionPurchaseLineItem::expiry_time) is past, as
     /// an add-on the user removed does at the end of its billing period, and
     /// an item without an expiry time gives no access. During the grace
@@ -519,9 +519,8 @@ pub struct SubscriptionPurchaseLineItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_phase: Option<OfferPhase>,
     /// ID of the latest successful order for the item. Absent while the user
-    /// does not own the item yet, and where there is no order: Google Play makes
-    /// none for a purchase with a promo code. So do not use it as a key in your
-    /// records.
+    /// does not own the item yet, and where there is no order, as Google says of
+    /// purchases with a promo code. So do not use it as a key in your records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_successful_order_id: Option<String>,
     /// The promotion applied at signup, if any.
