@@ -112,16 +112,20 @@
 //!   left. One refund can show in a notification that the purchase was cancelled,
 //!   in another that it was voided, and on the list of voided purchases. This way
 //!   it counts once.
+//! - A refund of a part of the price, as one made in Play Console, leaves as many
+//!   as before: the user keeps them all. Only the order shows it, as
+//!   [partially refunded](crate::orders::OrderState::PartiallyRefunded).
 //! - Never give more than you stored, also when it is 0.
 //! - `Orders::refund` of the client lets the user keep what was bought, and yet
 //!   the purchase reads as cancelled from then on. Record such a refund before you
 //!   make it. As long as the purchase reads as purchased, go on as above. Once it
 //!   reads as cancelled, take back what is left only if it was voided as a whole, as
-//!   a notification of a [full refund](crate::rtdn::VoidedRefundType::FullRefund) or
 //!   a [`VoidedPurchase`] without a `voided_quantity` says, or if its order was
 //!   refunded for a [chargeback](crate::orders::RefundReason::Chargeback). That can
-//!   happen when your own refund has failed. A refund that lets the user keep the
-//!   product voids nothing.
+//!   happen when your own refund has failed. A notification of a
+//!   [full refund](crate::rtdn::VoidedRefundType::FullRefund) is a reason to look
+//!   there, and no proof: the token of a push does not cover what the push says. A
+//!   refund that lets the user keep the product voids nothing.
 //! - A rental has [`rent_offer_details`](ProductOfferDetails::rent_offer_details),
 //!   and gives the product for a time only.
 //! - Only once all that is stored, consume a product that the user can buy again if

@@ -61,7 +61,10 @@ pub trait TokenSource: Send + Sync {
     /// An error becomes the source of an
     /// [`Error::Auth`](super::Error::Auth) as it is, and ends up in a log with
     /// it. So leave out of it what must not be there, such as a token, a key,
-    /// or an answer that can quote either.
+    /// or an answer that can quote either. Only when the client asks for another
+    /// token after Google refused one
+    /// ([`fetch_retries`](super::ClientBuilder::fetch_retries)) does the refusal
+    /// come back in its place.
     fn access_token(&self) -> TokenFuture<'_>;
 
     /// Drops an access token that Google refused, so that the next request

@@ -43,7 +43,8 @@ for a test app: two gave a one-time product, and one a subscription.
   back once for each refund, what to do with a purchase you refuse, and how to
   keep both kinds of purchase in SQL tables.
 - The README and the documentation of `rtdn` say to fetch the purchase on a
-  notification of a voided one, and not to go by the notification alone. The
+  notification of a voided one, and not to go by the notification alone. So does
+  the documentation of `VoidedPurchases::pages` for an entry of the list. The
   `push_endpoint` example fetches it. Of a one-time product, the example prints
   as many as `refundable_quantity` says are left.
 - The `reconcile_orders` example prints all voided purchases, also those without
