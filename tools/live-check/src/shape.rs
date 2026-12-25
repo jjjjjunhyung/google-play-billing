@@ -73,6 +73,42 @@ fn compare(original: &Value, written: &Value, path: &str, found: &mut BTreeSet<D
     }
 }
 
+/// Whether an answer can have come between two others: whether it says at each
+/// place what the one `before` it or the one `after` it says. While a
+/// subscription is renewed, or ends, each answer has other times, and some have
+/// another entity tag. Where the two others do not have the same one, it may
+/// have a third.
+pub fn is_between(before: &Value, between: &Value, after: &Value) -> bool {
+    fits("", [before, between, after])
+}
+
+fn fits(name: &str, answers: [&Value; 3]) -> bool {
+    let [before, between, after] = answers;
+    if between == before || between == after {
+        return true;
+    }
+    // What one of them does not have is null there.
+    match between {
+        Value::Object(_) => answers
+            .into_iter()
+            .filter_map(Value::as_object)
+            .flat_map(|members| members.keys())
+            .all(|name| fits(name, answers.map(|answer| &answer[name]))),
+        Value::Array(_) => {
+            let lengths = answers
+                .into_iter()
+                .filter_map(Value::as_array)
+                .map(Vec::len);
+            (0..lengths.max().unwrap_or(0))
+                .all(|index| fits(name, answers.map(|answer| &answer[index])))
+        }
+        Value::String(text) => {
+            before != after && (name == "etag" || text.parse::<Timestamp>().is_ok())
+        }
+        _ => false,
+    }
+}
+
 fn same_scalar(one: &Value, other: &Value) -> bool {
     match (one, other) {
         _ if one == other => true,
@@ -269,6 +305,49 @@ mod tests {
             differences(&json!({"a": [1, 2]}), &json!({"a": [1]})),
             [Difference::Changed("a[]".to_owned())]
         );
+    }
+
+    #[test]
+    fn an_answer_between_two_others_says_what_one_of_them_does() {
+        let at = |second: u8| format!("2026-12-25T05:00:0{second}Z");
+        let item = |id: &str, second: u8| json!({"id": id, "until": at(second)});
+        let renewed =
+            |second: u8| json!({"etag": second.to_string(), "items": [item("a", second)]});
+        let grown = |second| json!({"items": [item("a", second), item("b", second)]});
+        let ended = |second| json!({"items": [item("a", 0)], "end": {"at": at(second), "by": 1}});
+        for (before, between, after) in [
+            (renewed(0), renewed(0), renewed(1)),
+            (renewed(0), renewed(1), renewed(1)),
+            (renewed(0), renewed(1), renewed(2)),
+            (renewed(0), grown(1), grown(2)),
+            (grown(0), grown(1), renewed(2)),
+            (renewed(0), ended(1), ended(2)),
+        ] {
+            assert!(is_between(&before, &between, &after), "{between}");
+        }
+
+        let mut other_first = grown(1);
+        other_first["items"][0]["id"] = json!("c");
+        let mut other_second = grown(1);
+        other_second["items"][1]["id"] = json!("c");
+        let mut other_end = ended(1);
+        other_end["end"]["by"] = json!(2);
+        let mut timeless = renewed(1);
+        timeless["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("until");
+        for (before, between, after) in [
+            // The two others agree.
+            (renewed(0), renewed(1), renewed(0)),
+            (renewed(0), other_first, grown(2)),
+            (renewed(0), other_second, grown(2)),
+            (renewed(0), other_end, ended(2)),
+            (renewed(0), timeless, renewed(2)),
+            (grown(0), renewed(1), grown(2)),
+        ] {
+            assert!(!is_between(&before, &between, &after), "{between}");
+        }
     }
 
     #[test]

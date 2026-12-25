@@ -56,36 +56,37 @@ impl PushSettings {
     }
 }
 
-/// Checks the token with verifiers `verifier` builds for an audience and a
-/// service account. The token has to pass for those it was made for, and be
-/// turned away for another audience, for another service account and with
-/// a signature that was changed. If a verifier cannot be built, nothing is
-/// checked and the run fails.
+/// Checks the token with verifiers `verifier` builds for some audiences and a
+/// service account. The token has to pass for those it was made for, also with
+/// another audience beside them, and be turned away for another audience alone,
+/// for another service account and with a signature that was changed. If a
+/// verifier cannot be built, nothing is checked and the run fails.
 pub async fn run(
     settings: &PushSettings,
-    verifier: impl Fn(&str, &str) -> Result<PushVerifier, Error>,
+    verifier: impl Fn(&[&str], &str) -> Result<PushVerifier, Error>,
 ) -> Result<Report, String> {
-    let built = |audience: &str, account: &str| {
-        verifier(audience, account).map_err(|error| format!("no push verifier: {error}"))
+    let built = |audiences: &[&str], account: &str| {
+        verifier(audiences, account).map_err(|error| format!("no push verifier: {error}"))
     };
     let (audience, account) = (
         settings.audience.as_str(),
         settings.service_account.as_str(),
     );
     let push = format!("Bearer {}", settings.token);
-    let given = built(audience, account)?;
     // The other audience and service account are made from the given ones,
     // so that they differ from them whatever they are.
+    let another_audience = format!("{audience}/not-this-one");
+    let given = built(&[&another_audience, audience], account)?;
     let cases = [
         Case {
             what: "another audience",
-            verifier: built(&format!("{audience}/not-this-one"), account)?,
+            verifier: built(&[&another_audience], account)?,
             push: push.clone(),
             expected: |error| matches!(error, PushAuthError::WrongAudience),
         },
         Case {
             what: "another service account",
-            verifier: built(audience, &format!("not-{account}"))?,
+            verifier: built(&[audience], &format!("not-{account}"))?,
             push: push.clone(),
             expected: |error| matches!(error, PushAuthError::WrongServiceAccount),
         },
@@ -186,9 +187,9 @@ mod tests {
         }
     }
 
-    fn verifier(audience: &str, account: &str) -> Result<PushVerifier, Error> {
+    fn verifier(audiences: &[&str], account: &str) -> Result<PushVerifier, Error> {
         PushVerifier::builder()
-            .audience(audience)
+            .audiences(audiences.iter().copied())
             .service_account(account)
             .build()
     }
