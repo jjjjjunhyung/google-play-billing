@@ -53,7 +53,8 @@ int_enum! {
         InGracePeriod = 6 => "SUBSCRIPTION_IN_GRACE_PERIOD",
         /// The user restored a cancelled subscription before it expired.
         Restarted = 7 => "SUBSCRIPTION_RESTARTED",
-        /// The user confirmed a price change. Deprecated by Google.
+        /// The user confirmed a price change. Deprecated by Google, and still
+        /// sent, next to `SUBSCRIPTION_PRICE_CHANGE_UPDATED`.
         PriceChangeConfirmed = 8 => "SUBSCRIPTION_PRICE_CHANGE_CONFIRMED",
         /// The next renewal was pushed back.
         Deferred = 9 => "SUBSCRIPTION_DEFERRED",
@@ -65,13 +66,18 @@ int_enum! {
         Revoked = 12 => "SUBSCRIPTION_REVOKED",
         /// Expired.
         Expired = 13 => "SUBSCRIPTION_EXPIRED",
-        /// An item in a subscription bundle changed.
+        /// An item in a subscription bundle changed. It came when an item was
+        /// removed at the renewal, and when one was revoked. An item the user
+        /// adds comes with a new purchase instead.
         ItemsChanged = 17 => "SUBSCRIPTION_ITEMS_CHANGED",
         /// An installment subscription was set to cancel when its commitment ends.
+        /// With no payment of the commitment left, [`Canceled`](Self::Canceled)
+        /// came instead.
         CancellationScheduled = 18 => "SUBSCRIPTION_CANCELLATION_SCHEDULED",
         /// The price change details of an item were updated.
         PriceChangeUpdated = 19 => "SUBSCRIPTION_PRICE_CHANGE_UPDATED",
-        /// A pending subscription transaction was cancelled.
+        /// A pending subscription transaction was cancelled, or its payment was
+        /// declined. If it was to change a subscription, that one goes on.
         PendingPurchaseCanceled = 20 => "SUBSCRIPTION_PENDING_PURCHASE_CANCELED",
         /// A plan transition was scheduled, is about to start, or was cancelled.
         PlanTransitionUpdated = 21 => "SUBSCRIPTION_PLAN_TRANSITION_UPDATED",
@@ -95,7 +101,8 @@ pub struct OneTimeProductNotification {
     pub notification_type: OneTimeProductNotificationType,
     /// Token of the purchase or the reward the notification is about.
     pub purchase_token: String,
-    /// Product ID of the one-time product.
+    /// Product ID of the one-time product. A purchase of several products at
+    /// once has none here: fetch it to see them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
 }
@@ -120,9 +127,10 @@ int_enum! {
         ///
         /// Fetch it by its purchase token and give the product as for a
         /// purchase, but do not count it as revenue. A reward has no order
-        /// ID, so tell one from another by the purchase token. Google Play
-        /// takes back a reward that is not acknowledged or consumed within
-        /// three days.
+        /// ID, so tell one from another by the purchase token. It came without
+        /// the account ID of the app too: the user is the one whose app sends
+        /// you the token. Google Play takes back a reward that is not
+        /// acknowledged or consumed within three days.
         Rewarded = 3 => "ONE_TIME_PRODUCT_REWARDED",
     }
 }
@@ -166,6 +174,10 @@ int_enum! {
 
 int_enum! {
     /// How much of a purchase a [`VoidedPurchaseNotification`] voided.
+    ///
+    /// A value that Google's reference does not list came too: `3`, for an
+    /// order of which one item had been revoked, five minutes after that. The
+    /// other item of the subscription went on.
     pub enum VoidedRefundType {
         /// The whole purchase.
         FullRefund = 1 => "REFUND_TYPE_FULL_REFUND",

@@ -602,6 +602,7 @@ fn names_the_replaced_purchase_only_once_the_replacement_took_effect() {
 
     for (state, replaced) in cases {
         let purchase = subscription(json!({
+            "startTime": "2026-12-14T00:00:00Z",
             "subscriptionState": state,
             "linkedPurchaseToken": "old-token",
         }));
@@ -620,6 +621,69 @@ fn names_the_replaced_purchase_only_once_the_replacement_took_effect() {
     }));
     // An expired purchase is not replaced: it had ended.
     assert_eq!(unlinked.replaced_purchase_token(), None);
+}
+
+#[test]
+fn a_change_with_a_declined_payment_gives_nothing_and_replaces_nothing() {
+    // How Google Play answered for a top-up of a prepaid plan: as active with
+    // the expiry time of the old purchase, and three seconds later as expired.
+    for (state, expiry_time) in [
+        ("SUBSCRIPTION_STATE_PENDING", "1970-01-01T00:00:00Z"),
+        ("SUBSCRIPTION_STATE_ACTIVE", "2026-12-25T05:08:46.444Z"),
+        ("SUBSCRIPTION_STATE_EXPIRED", "2026-12-25T05:06:24.824Z"),
+    ] {
+        let purchase = subscription(json!({
+            "subscriptionState": state,
+            "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+            "linkedPurchaseToken": "old-token",
+            "lineItems": [{
+                "productId": "premium",
+                "expiryTime": expiry_time,
+                "latestSuccessfulOrderId": "GPA.1",
+                "prepaidPlan": {},
+                "offerDetails": { "basePlanId": "prepaid-monthly" },
+            }],
+        }));
+        let then = time("2026-12-25T05:06:20Z");
+
+        assert!(!purchase.grants_access(), "{state}");
+        assert!(!purchase.grants_access_at(then), "{state}");
+        assert_eq!(purchase.items_granting_access().count(), 0, "{state}");
+        assert!(!purchase.grants_access_to_at("premium", then), "{state}");
+        assert!(!purchase.needs_acknowledgement(), "{state}");
+        assert_eq!(purchase.replaced_purchase_token(), None, "{state}");
+        assert_eq!(
+            purchase.earlier_purchase_token(),
+            Some("old-token"),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn a_deferred_change_counts_without_a_start_time() {
+    // Google's guide says that the time comes once the change takes effect.
+    let purchase = subscription(json!({
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+        "linkedPurchaseToken": "old-token",
+        "lineItems": [
+            {
+                "productId": "basic",
+                "expiryTime": "2027-01-14T00:00:00Z",
+                "latestSuccessfulOrderId": "GPA.1",
+                "deferredItemReplacement": { "productId": "premium" },
+            },
+            { "productId": "premium" },
+        ],
+    }));
+    let then = time("2026-12-25T00:00:00Z");
+
+    assert!(purchase.grants_access_at(then));
+    assert!(purchase.grants_access_to_at("basic", then));
+    assert!(!purchase.grants_access_to_at("premium", then));
+    assert!(purchase.needs_acknowledgement());
+    assert_eq!(purchase.replaced_purchase_token(), Some("old-token"));
 }
 
 #[test]
@@ -1024,7 +1088,7 @@ fn pending_or_acknowledged_product_needs_no_acknowledgement() {
 }
 
 #[test]
-fn tells_whether_a_product_is_still_to_be_consumed() {
+fn tells_whether_a_purchase_is_still_to_be_consumed() {
     let (pending, acknowledged) = (
         "ACKNOWLEDGEMENT_STATE_PENDING",
         "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
@@ -1051,16 +1115,46 @@ fn tells_whether_a_product_is_still_to_be_consumed() {
         let purchase = product(json!({
             "purchaseStateContext": { "purchaseState": state },
             "acknowledgementState": acknowledgement,
-            "productLineItem": [
-                { "productId": "sword", "productOfferDetails": consumed },
-                { "productId": "coins", "productOfferDetails": details },
-            ],
+            "productLineItem": [{ "productId": "coins", "productOfferDetails": details }],
         }));
 
         let case = format!("{state} {acknowledgement} {details}");
-        assert_eq!(purchase.needs_consumption("coins"), expected, "{case}");
-        assert!(!purchase.needs_consumption("sword"), "{case}");
-        assert!(!purchase.needs_consumption("not-in-it"), "{case}");
+        let needs_consumption = purchase.needs_consumption(|product_id| product_id == "coins");
+        assert_eq!(needs_consumption, expected, "{case}");
+        assert!(!purchase.needs_consumption(|_| false), "{case}");
+    }
+}
+
+/// Google Play consumes the products of a purchase together.
+#[test]
+fn a_purchase_with_a_product_to_keep_is_not_to_be_consumed() {
+    let purchase = |product_ids: &[Option<&str>]| {
+        let item = |product_id| {
+            json!({
+                "productId": product_id,
+                "productOfferDetails": { "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED" },
+            })
+        };
+        product(json!({
+            "purchaseStateContext": { "purchaseState": "PURCHASED" },
+            "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING",
+            "productLineItem": product_ids.iter().map(item).collect::<Vec<_>>(),
+        }))
+    };
+    let can_be_bought_again = |product_id: &str| product_id != "sword";
+
+    let both = purchase(&[Some("coins"), Some("gems")]);
+    assert!(both.needs_consumption(can_be_bought_again));
+    for product_ids in [
+        [Some("coins"), Some("sword")],
+        [Some("sword"), Some("coins")],
+    ] {
+        let mixed = purchase(&product_ids);
+        assert!(!mixed.needs_consumption(can_be_bought_again));
+        assert!(mixed.needs_acknowledgement());
+    }
+    for product_ids in [&[][..], &[None], &[Some("coins"), None]] {
+        assert!(!purchase(product_ids).needs_consumption(|_| true));
     }
 }
 
@@ -1516,6 +1610,56 @@ fn lists_the_items_that_give_access_now_by_the_state_and_the_clock() {
     ] {
         assert!(products(state, &running).is_empty(), "{state}");
     }
+}
+
+/// What Google Play answered for some seconds once the old item had expired.
+#[test]
+fn an_item_gives_access_until_a_deferred_change_has_replaced_it() {
+    let mut purchase = subscription(json!({
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "lineItems": [
+            {
+                "productId": "premium",
+                "autoRenewingPlan": {
+                    "recurringPrice": { "currencyCode": "KRW", "units": "1000" },
+                },
+                "offerDetails": { "basePlanId": "monthly" },
+            },
+            {
+                "productId": "pro",
+                "expiryTime": "2020-01-01T00:00:00Z",
+                "autoRenewingPlan": {},
+                "deferredItemReplacement": { "productId": "premium" },
+                "latestSuccessfulOrderId": "GPA.1",
+            },
+        ],
+    }));
+    let given = |purchase: &SubscriptionPurchaseV2| {
+        ["premium", "pro"].map(|product| purchase.grants_access_to(product))
+    };
+
+    let mut unmarked = purchase.clone();
+    unmarked.line_items[1].deferred_item_replacement = None;
+    // Google says that a purchase with a promo code has no order.
+    let mut without_an_order = purchase.clone();
+    without_an_order.line_items[1].latest_successful_order_id = None;
+    for purchase in [&purchase, &unmarked, &without_an_order] {
+        assert_eq!(given(purchase), [false, true]);
+    }
+
+    // Nothing says that this item without an expiry time is not the last.
+    for product_id in [None, Some(String::new())] {
+        let mut nameless = purchase.clone();
+        nameless.line_items[0].product_id = product_id.clone();
+        nameless.line_items[0].latest_successful_order_id = Some("GPA.2".to_owned());
+        let next = &mut nameless.line_items[1].deferred_item_replacement;
+        next.get_or_insert_default().product_id = product_id;
+        assert_eq!(given(&nameless), [false, false]);
+    }
+
+    purchase.line_items[0].expiry_time = Some(time("2199-01-01T00:00:00Z"));
+    purchase.line_items[0].latest_successful_order_id = Some("GPA.2".to_owned());
+    assert_eq!(given(&purchase), [true, false]);
 }
 
 #[test]

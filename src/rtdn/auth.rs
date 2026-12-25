@@ -142,7 +142,8 @@ pub struct PushVerifier {
 
 struct Inner {
     transport: Box<dyn Transport>,
-    audience: String,
+    /// A token has to be meant for one of them.
+    audiences: Vec<String>,
     service_account: String,
     timeout: Duration,
     cache: Mutex<KeyCache>,
@@ -309,7 +310,7 @@ impl PushVerifier {
             return Err(PushAuthError::InvalidSignature);
         }
         let inner = &*self.inner;
-        token.check(&inner.audience, &inner.service_account, now_in_seconds()?)
+        token.check(&inner.audiences, &inner.service_account, now_in_seconds()?)
     }
 
     /// Google's public keys, fetched again when they are out of date or soon
@@ -434,7 +435,7 @@ impl fmt::Debug for PushVerifier {
 /// Configures and builds a [`PushVerifier`].
 pub struct PushVerifierBuilder {
     transport: Option<Box<dyn Transport>>,
-    audience: Option<String>,
+    audiences: Vec<String>,
     service_account: Option<String>,
     timeout: Duration,
 }
@@ -443,7 +444,7 @@ impl PushVerifierBuilder {
     fn new(transport: Option<Box<dyn Transport>>) -> Self {
         Self {
             transport,
-            audience: None,
+            audiences: Vec::new(),
             service_account: None,
             timeout: DEFAULT_TIMEOUT,
         }
@@ -451,8 +452,16 @@ impl PushVerifierBuilder {
 
     /// The audience set on the push subscription. Where none is set,
     /// Pub/Sub uses the URL of the push endpoint.
-    pub fn audience(mut self, audience: impl Into<String>) -> Self {
-        self.audience = Some(audience.into());
+    pub fn audience(self, audience: impl Into<String>) -> Self {
+        self.audiences([audience])
+    }
+
+    /// The audiences of several push subscriptions that push to one endpoint,
+    /// in place of a single [`audience`](Self::audience): of the two, the one
+    /// set last counts. A token for any of them passes, if it was made for the
+    /// [`service_account`](Self::service_account).
+    pub fn audiences(mut self, audiences: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.audiences = audiences.into_iter().map(Into::into).collect();
         self
     }
 
@@ -479,12 +488,11 @@ impl PushVerifierBuilder {
     /// missing or empty. [`Error::Configuration`] if no transport was given
     /// and the one of the `reqwest` feature cannot be made.
     pub fn build(self) -> Result<PushVerifier, Error> {
-        let audience = self
-            .audience
-            .filter(|audience| !audience.is_empty())
-            .ok_or(Error::InvalidArgument(
+        if self.audiences.is_empty() || self.audiences.iter().any(String::is_empty) {
+            return Err(Error::InvalidArgument(
                 "a push verifier needs the audience of the push subscription",
-            ))?;
+            ));
+        }
         let service_account = self
             .service_account
             .filter(|email| !email.is_empty())
@@ -498,7 +506,7 @@ impl PushVerifierBuilder {
         Ok(PushVerifier {
             inner: Arc::new(Inner {
                 transport,
-                audience,
+                audiences: self.audiences,
                 service_account,
                 timeout: self.timeout,
                 cache: Mutex::default(),
@@ -512,7 +520,7 @@ impl fmt::Debug for PushVerifierBuilder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("PushVerifierBuilder")
-            .field("audience_set", &self.audience.is_some())
+            .field("audience_set", &!self.audiences.is_empty())
             .field("service_account", &self.service_account)
             .field("timeout", &self.timeout)
             .field("own_transport", &self.transport.is_some())
@@ -769,7 +777,7 @@ impl<'a> Token<'a> {
     /// Google's.
     fn check(
         self,
-        audience: &str,
+        audiences: &[String],
         service_account: &str,
         now: i64,
     ) -> Result<PushToken, PushAuthError> {
@@ -782,8 +790,8 @@ impl<'a> Token<'a> {
             return Err(PushAuthError::WrongIssuer);
         }
         let for_audience = match &claims.aud {
-            Some(Audience::One(one)) => one == audience,
-            Some(Audience::Several(all)) => all.iter().any(|one| one == audience),
+            Some(Audience::One(one)) => audiences.contains(one),
+            Some(Audience::Several(all)) => all.iter().any(|one| audiences.contains(one)),
             None => false,
         };
         if !for_audience {
@@ -1371,6 +1379,27 @@ mod tests {
         }
         let error = verify(&without(claims(), "aud")).await.unwrap_err();
         assert!(matches!(error, PushAuthError::WrongAudience), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn takes_the_tokens_of_several_subscriptions() {
+        const TEST_AUDIENCE: &str = "https://example.com/rtdn-test";
+        let verifier = PushVerifier::with_transport(KeyServer::new())
+            .audience("https://example.com/other")
+            .audiences([AUDIENCE, TEST_AUDIENCE])
+            .service_account(SERVICE_ACCOUNT)
+            .build()
+            .unwrap();
+        for (audience, passes) in [
+            (json!(AUDIENCE), true),
+            (json!(TEST_AUDIENCE), true),
+            (json!(["https://example.com/other", TEST_AUDIENCE]), true),
+            (json!("https://example.com/other"), false),
+        ] {
+            let push = authorization(&with(claims(), "aud", audience.clone()));
+            let verified = verifier.verify(&push).await;
+            assert_eq!(verified.is_ok(), passes, "{audience}");
+        }
     }
 
     #[tokio::test]
@@ -2066,6 +2095,13 @@ mod tests {
             PushVerifier::with_transport(server.clone()).service_account(SERVICE_ACCOUNT),
             PushVerifier::with_transport(server.clone())
                 .audience("")
+                .service_account(SERVICE_ACCOUNT),
+            PushVerifier::with_transport(server.clone())
+                .audiences([AUDIENCE, ""])
+                .service_account(SERVICE_ACCOUNT),
+            PushVerifier::with_transport(server.clone())
+                .audience(AUDIENCE)
+                .audiences([""; 0])
                 .service_account(SERVICE_ACCOUNT),
             PushVerifier::with_transport(server.clone()).audience(AUDIENCE),
             PushVerifier::with_transport(server.clone())
