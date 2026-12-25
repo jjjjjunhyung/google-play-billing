@@ -103,9 +103,8 @@
 //!             if purchase.is_purchased() {
 //!                 // Give the product for this purchase token. If you already
 //!                 // have, take back as many as were refunded since, if any.
-//!                 // Then, if it can be bought again, consume it if
-//!                 // `purchase.needs_consumption(..)`. If not, acknowledge the
-//!                 // purchase if `purchase.needs_acknowledgement()`.
+//!                 // Then consume the purchase if it `needs_consumption(..)`,
+//!                 // or else acknowledge it if it `needs_acknowledgement()`.
 //!             } else {
 //!                 // If it was cancelled, take back what you gave for this
 //!                 // purchase token, if anything, unless you refunded it

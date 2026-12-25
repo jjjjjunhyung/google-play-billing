@@ -35,6 +35,8 @@ pub struct ProductPurchaseV2 {
     #[serde(skip_serializing_if = "is_default")]
     pub acknowledgement_state: AcknowledgementState,
     /// The obfuscated ID of the user's account in the app, if the app set one.
+    /// Google Play can also recommend a product by itself, or give one as a
+    /// reward, and what a user got that way came without the IDs of the app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub obfuscated_external_account_id: Option<String>,
     /// The obfuscated ID of the user's profile in the app, if the app set one.
@@ -132,26 +134,23 @@ impl ProductPurchaseV2 {
     /// purchase that stays unacknowledged for three days, or for five minutes
     /// if it was made with a test card.
     ///
-    /// This is false for a purchase that is acknowledged already, also for a
-    /// product that is still to be consumed: see
+    /// This is false for a purchase that is acknowledged already, also for one
+    /// that is still to be consumed: see
     /// [`needs_consumption`](Self::needs_consumption). The app can have
-    /// acknowledged it itself, and a product from a promo code redeemed in the
-    /// Play Store can come acknowledged.
+    /// acknowledged it itself. A product that Google Play recommended to the user
+    /// came acknowledged, and one from a promo code redeemed in the Play Store
+    /// can. Google Play does not refund such a purchase if you miss it.
     pub fn needs_acknowledgement(&self) -> bool {
         self.is_purchased() && self.acknowledgement_state == AcknowledgementState::Pending
     }
 
-    /// Whether the product `product_id` of the purchase should be consumed, if
-    /// it is one that the user can buy again.
+    /// Whether the purchase should be consumed, so that the user can buy again
+    /// what it holds. The purchase does not say which products can be bought
+    /// again, so `can_be_bought_again` tells that of a product ID.
     ///
-    /// True while the purchase is paid for and holds that product unconsumed,
-    /// whether it is acknowledged or not. Until it is consumed the user cannot
-    /// buy it again. Consume it only once it is recorded for the user.
-    ///
-    /// The purchase does not say which products can be bought again, so ask only
-    /// for those. For any other,
-    /// [`needs_acknowledgement`](Self::needs_acknowledgement) tells what is
-    /// left to do:
+    /// True while the purchase is paid for and unconsumed, whether it is
+    /// acknowledged or not. Until it is consumed the user cannot buy any of it
+    /// again. Consume it only once what it holds is recorded for the user.
     ///
     /// ```
     /// use google_play_billing::purchases::ProductPurchaseV2;
@@ -171,28 +170,35 @@ impl ProductPurchaseV2 {
     ///     }"#,
     /// )?;
     /// assert!(!purchase.needs_acknowledgement());
-    /// assert!(purchase.needs_consumption("coins"));
+    /// assert!(purchase.needs_consumption(|product_id| product_id == "coins"));
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// Where the purchase does not say whether the product was consumed, this is
-    /// what `needs_acknowledgement` says, since consuming a product acknowledges
-    /// it.
-    pub fn needs_consumption(&self, product_id: &str) -> bool {
+    /// The products of one purchase are consumed together: a request that named
+    /// one of them consumed all. So this is false for a purchase that also holds
+    /// a product to be bought once. What is left to do then, as for any other
+    /// purchase, [`needs_acknowledgement`](Self::needs_acknowledgement) tells.
+    /// The user cannot buy the rest of it again after that, so do not sell the
+    /// two kinds in one purchase.
+    ///
+    /// Where the purchase does not say whether it was consumed, this is what
+    /// `needs_acknowledgement` says, since consuming a purchase acknowledges it.
+    pub fn needs_consumption(&self, mut can_be_bought_again: impl FnMut(&str) -> bool) -> bool {
+        let is_unconsumed = |item: &ProductLineItem| {
+            let details = item.product_offer_details.as_ref();
+            match details.map(|details| &details.consumption_state) {
+                Some(ConsumptionState::YetToBeConsumed) => true,
+                Some(ConsumptionState::Consumed) => false,
+                _ => self.needs_acknowledgement(),
+            }
+        };
         self.is_purchased()
-            && self
-                .product_line_item
-                .iter()
-                .filter(|item| item.product_id.as_deref() == Some(product_id))
-                .map(|item| item.product_offer_details.as_ref())
-                .any(
-                    |details| match details.map(|details| &details.consumption_state) {
-                        Some(ConsumptionState::YetToBeConsumed) => true,
-                        Some(ConsumptionState::Consumed) => false,
-                        _ => self.needs_acknowledgement(),
-                    },
-                )
+            && self.product_line_item.iter().any(is_unconsumed)
+            && self.product_line_item.iter().all(|item| {
+                let product_id = item.product_id.as_deref();
+                product_id.is_some_and(&mut can_be_bought_again)
+            })
     }
 }
 
@@ -244,7 +250,9 @@ pub struct ProductOfferDetails {
     /// ID of the offer. Present only for offers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<String>,
-    /// The offer token the purchase was made with.
+    /// The offer token the purchase was made with. It did not come with any
+    /// purchase of a test app, made with an offer or without one, so go by
+    /// [`offer_id`](Self::offer_id).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_token: Option<String>,
     /// The latest tags of the offer, including those inherited from the

@@ -63,21 +63,22 @@ async fn verify_purchase(client: &Client, purchase_token: &str) -> Result<(), Er
     if !purchase.is_purchased() {
         return Ok(());
     }
-    for item in &purchase.product_line_item {
-        let Some(product_id) = item.product_id.as_deref() else { continue };
-        // Give `product_id` to the user the purchase belongs to, and store the
-        // token with it: a purchase gives it once.
+    // Give the `product_id` of each item in `purchase.product_line_item` to the
+    // user the purchase belongs to, and store the token with it: a purchase gives
+    // it once.
 
-        // Only then tell Google Play, or it refunds the purchase.
-        if product_id == "coins" {
-            // Can be bought again once it is consumed.
-            if purchase.needs_consumption(product_id) {
-                products.consume(product_id, purchase_token).await?;
-            }
-        } else if purchase.needs_acknowledgement() {
-            // Is bought once.
-            products.acknowledge(product_id, purchase_token).await?;
-        }
+    // Only then tell Google Play, or it refunds the purchase. One request settles
+    // all of it, whichever of its products the request names.
+    let mut items = purchase.product_line_item.iter();
+    let Some(product_id) = items.find_map(|item| item.product_id.as_deref()) else {
+        return Ok(());
+    };
+    if purchase.needs_consumption(|product_id| product_id == "coins") {
+        // Can be bought again once it is consumed.
+        products.consume(product_id, purchase_token).await?;
+    } else if purchase.needs_acknowledgement() {
+        // Is bought once.
+        products.acknowledge(product_id, purchase_token).await?;
     }
     Ok(())
 }
@@ -148,10 +149,9 @@ async fn handle_push(client: &Client, body: &[u8]) -> Result<(), Box<dyn std::er
             let purchase = app.products().get(&change.purchase_token).await?;
             if purchase.is_purchased() {
                 // Give the product for this purchase token. If you already have,
-                // take back as many as were refunded since, if any. Then, if it
-                // can be bought again, consume it if it `needs_consumption(..)`.
-                // If not, acknowledge the purchase if it
-                // `needs_acknowledgement()`.
+                // take back as many as were refunded since, if any. Then consume
+                // the purchase if it `needs_consumption(..)`, or else acknowledge
+                // it if it `needs_acknowledgement()`.
             } else {
                 // If it was cancelled, take back what you gave for this purchase
                 // token, unless you refunded it and let the user keep it.

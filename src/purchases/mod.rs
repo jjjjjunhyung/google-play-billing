@@ -61,6 +61,10 @@
 //!   [replaced](SubscriptionPurchaseV2::replaced_purchase_token), and record that
 //!   it was replaced: an older answer about it may still be on its way to your
 //!   store.
+//! - Do not store a change of plan or a top-up that still waits for its payment.
+//!   The app has a token for it, from `PendingPurchaseUpdate`. Once it is paid
+//!   for, the purchase has another token, which the app and the notifications
+//!   give you.
 //! - Only once all that is stored, acknowledge the purchase if it
 //!   [needs it](SubscriptionPurchaseV2::needs_acknowledgement), with the ID of a
 //!   product it gives. If it needs it but gives the user nothing, do not:
@@ -107,6 +111,14 @@
 //! # }
 //! ```
 //!
+//! - Find the user by the purchase token, if you have stored it before. For a new
+//!   one, go by the
+//!   [account ID](ProductPurchaseV2::obfuscated_external_account_id) of the
+//!   purchase. A product that Google Play itself recommended or gave as a reward
+//!   came without one, and then the user is the one whose app sends you the token.
+//!   Do not consume it before that: the app no longer sees it afterwards. What
+//!   Google Play recommended came acknowledged already, so Google Play does not
+//!   refund it if you never give it.
 //! - Nothing is stored yet: give as many as are left, if any, and store how many.
 //! - Fewer are left than you stored: take the difference back, and store what is
 //!   left. One refund can show in a notification that the purchase was cancelled,
@@ -128,9 +140,10 @@
 //!   refund that lets the user keep the product voids nothing.
 //! - A rental has [`rent_offer_details`](ProductOfferDetails::rent_offer_details),
 //!   and gives the product for a time only.
-//! - Only once all that is stored, consume a product that the user can buy again if
-//!   it [needs it](ProductPurchaseV2::needs_consumption). Acknowledge any other
-//!   purchase if it [needs that](ProductPurchaseV2::needs_acknowledgement).
+//! - Only once all that is stored, consume the purchase if it
+//!   [needs it](ProductPurchaseV2::needs_consumption), or else acknowledge it if it
+//!   [needs that](ProductPurchaseV2::needs_acknowledgement). One request is for all
+//!   the products of the purchase.
 //!
 //! # Refusing a purchase
 //!
@@ -224,9 +237,9 @@
 //!   servers can then send the request for the same purchase. That gives the user
 //!   nothing twice, but Google Play may refuse the later one: fetch the purchase
 //!   again to see that it is settled. Set `unsettled` to false without a request
-//!   only if the purchase needs none any more. For a product that can be bought
+//!   only if the purchase needs none any more. For products that can be bought
 //!   again, [`needs_consumption`](ProductPurchaseV2::needs_consumption) says so:
-//!   the purchase can be acknowledged and the product still unconsumed.
+//!   the purchase can be acknowledged and still unconsumed.
 //! - Raise `version` with every other change of a row too, such as when you set
 //!   `kept`.
 //!

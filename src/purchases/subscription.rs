@@ -24,7 +24,7 @@ pub struct SubscriptionPurchaseV2 {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub line_items: Vec<SubscriptionPurchaseLineItem>,
     /// When the subscription was granted. Absent while the first payment is
-    /// pending.
+    /// pending, and if that payment never came.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "crate::serde_util::google_datetime"
@@ -34,7 +34,8 @@ pub struct SubscriptionPurchaseV2 {
     #[serde(skip_serializing_if = "is_default")]
     pub subscription_state: SubscriptionState,
     /// Token of the purchase this one replaces: a re-signup before expiry, an
-    /// upgrade or downgrade, or a switch between prepaid and auto-renewing.
+    /// upgrade or downgrade, an item the user added or removed, a top-up, or a
+    /// switch between prepaid and auto-renewing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked_purchase_token: Option<String>,
     /// Details of a pause: when the subscription resumes. Google Play gives
@@ -114,6 +115,12 @@ impl SubscriptionPurchaseV2 {
     /// subscription keeps access until its expiry time. Every other state,
     /// including pending payment, account hold and pause, gives none.
     ///
+    /// Nor does a change of plan or a top-up that was never paid for. After its
+    /// payment was declined or cancelled, it came as active for some seconds,
+    /// with the [`linked_purchase_token`](Self::linked_purchase_token) of the
+    /// subscription that goes on, and without a
+    /// [`start_time`](Self::start_time).
+    ///
     /// The answer is for the purchase as a whole. A purchase with add-ons has
     /// several line items, and an active purchase can list an item that has
     /// expired or that the user does not own yet, such as the target of a
@@ -148,6 +155,9 @@ impl SubscriptionPurchaseV2 {
 
     /// The time is asked for only where the answer depends on it.
     fn grants_access_when(&self, now: impl FnOnce() -> Timestamp) -> bool {
+        if self.is_unpaid_change() {
+            return false;
+        }
         match self.subscription_state {
             SubscriptionState::Active | SubscriptionState::InGracePeriod => true,
             SubscriptionState::Canceled => self.expiry_time().is_some_and(|expiry| expiry > now()),
@@ -155,11 +165,24 @@ impl SubscriptionPurchaseV2 {
         }
     }
 
+    /// Whether the purchase is a change of plan or a top-up that was never paid
+    /// for. Google Play gives the time at which a subscription was granted. Of
+    /// a deferred change its guide says that the time comes only once the
+    /// change takes effect, so there a missing one tells nothing.
+    fn is_unpaid_change(&self) -> bool {
+        let deferred =
+            |item: &SubscriptionPurchaseLineItem| item.deferred_item_replacement.is_some();
+        self.linked_purchase_token.is_some()
+            && self.start_time.is_none()
+            && !self.line_items.iter().any(deferred)
+    }
+
     /// The line items that entitle the user at `now`, product by product,
     /// as for a subscription with add-ons: the items the user owns and that
     /// have not expired, while the purchase is active, in its grace period or
     /// cancelled. In every other state, including pending payment, account
-    /// hold and pause, no item does.
+    /// hold and pause, no item does. Nor does one of a change that was never
+    /// paid for, as [`grants_access_at`](Self::grants_access_at) says.
     ///
     /// An item is the user's once it has a
     /// [`latest_successful_order_id`](SubscriptionPurchaseLineItem::latest_successful_order_id)
@@ -190,13 +213,26 @@ impl SubscriptionPurchaseV2 {
             SubscriptionState::Active
                 | SubscriptionState::InGracePeriod
                 | SubscriptionState::Canceled
-        );
+        ) && !self.is_unpaid_change();
         // The user owns at least one item of a purchase that gives access. So
         // if none has an order, a missing one does not tell what is not owned.
         let has_orders = self.line_items.iter().any(|item| item.has_order());
         self.line_items
             .iter()
             .filter(move |item| gives_access && (item.has_order() || !has_orders))
+    }
+
+    /// Whether another item of the purchase names the product of `item` as the
+    /// one that is to replace it.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    fn is_to_replace_another(&self, item: &SubscriptionPurchaseLineItem) -> bool {
+        let product_id = item.product_id.as_deref();
+        product_id.is_some_and(|product_id| !product_id.is_empty())
+            && self.line_items.iter().any(|other| {
+                let next = other.deferred_item_replacement.as_ref();
+                !std::ptr::eq(other, item)
+                    && next.is_some_and(|next| next.product_id.as_deref() == product_id)
+            })
     }
 
     /// The line items that entitle the user right now. The product ID and the
@@ -206,10 +242,12 @@ impl SubscriptionPurchaseV2 {
     /// An item does if it is the user's and has not expired, by the rules of
     /// [`items_granting_access_at`](Self::items_granting_access_at). At least
     /// one item of a purchase that is active or in its grace period has not
-    /// expired: that is what these states mean. So if all of them say when they
-    /// expire, the one that expires last has not, whatever the system clock
-    /// shows, and gives access if it is the user's. The clock decides for the
-    /// others.
+    /// expired: that is what these states mean. So if all of the user's items
+    /// say when they expire, the one that expires last has not, whatever the
+    /// system clock shows, and gives access if it is the user's. The clock
+    /// decides for the others. A deferred change of plan needs that: for some
+    /// seconds after the old item had expired, the purchase was active and the
+    /// new item was not the user's yet.
     ///
     /// The purchase is a snapshot, so fetch it again rather than keeping it
     /// around.
@@ -220,11 +258,11 @@ impl SubscriptionPurchaseV2 {
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn items_granting_access(&self) -> impl Iterator<Item = &SubscriptionPurchaseLineItem> {
         let goes_on = self.subscription_state != SubscriptionState::Canceled;
-        // An item that does not say when it expires may be the last.
+        // An item that does not say when it expires may be the last, unless
+        // it is not the user's yet.
         let all_say_when = self
-            .line_items
-            .iter()
-            .all(|item| item.expiry_time.is_some());
+            .items_until_they_expire()
+            .all(|item| item.expiry_time.is_some() || self.is_to_replace_another(item));
         let last = if goes_on && all_say_when {
             self.expiry_time()
         } else {
@@ -397,15 +435,25 @@ impl SubscriptionPurchaseV2 {
     /// assert_eq!(purchase.replaced_purchase_token(), None);
     /// // It is paid for.
     /// purchase.subscription_state = SubscriptionState::Active;
+    /// purchase.start_time = Some("2026-12-14T00:00:00Z".parse()?);
     /// assert_eq!(purchase.replaced_purchase_token(), Some("old-token"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// It is `None` while this purchase waits for its payment, and for a
-    /// pending purchase that was cancelled: then the linked purchase token
-    /// leads to the subscription the purchase was meant to replace, and that
-    /// subscription goes on. It is `None` too in a state this version of the
-    /// crate does not know.
+    /// It is `None` while this purchase waits for its payment, and if that
+    /// payment never came: then the linked purchase token leads to the
+    /// subscription the purchase was meant to replace, and that subscription
+    /// goes on. The state does not tell: after its payment was declined or
+    /// cancelled, such a purchase came as active for some seconds, and then as
+    /// expired. What tells is that it has no [`start_time`](Self::start_time).
+    /// Only a deferred change counts without one too, since Google's guide says
+    /// that it gets one once it takes effect.
+    ///
+    /// It is `None` too in a state this version of the crate does not know.
     pub fn replaced_purchase_token(&self) -> Option<&str> {
+        if self.is_unpaid_change() {
+            return None;
+        }
         match self.subscription_state {
             SubscriptionState::Active
             | SubscriptionState::InGracePeriod
@@ -462,6 +510,7 @@ impl SubscriptionPurchaseV2 {
                     | SubscriptionState::InGracePeriod
                     | SubscriptionState::Canceled
             )
+            && !self.is_unpaid_change()
     }
 }
 
@@ -483,10 +532,14 @@ string_enum! {
         OnHold => "SUBSCRIPTION_STATE_ON_HOLD",
         /// Cancelled but not expired yet. Auto-renewing plans only.
         Canceled => "SUBSCRIPTION_STATE_CANCELED",
-        /// Expired.
+        /// Expired. A purchase whose pending payment was declined or cancelled
+        /// came so too, without a
+        /// [`start_time`](SubscriptionPurchaseV2::start_time).
         Expired => "SUBSCRIPTION_STATE_EXPIRED",
         /// The pending transaction was cancelled. If it was for an existing
         /// subscription, the linked purchase token leads to that subscription.
+        /// A payment that was declined, and one that the user cancelled in the
+        /// Play Store, led to [`Expired`](Self::Expired) instead.
         PendingPurchaseCanceled => "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED",
     }
 }
@@ -501,6 +554,16 @@ pub struct SubscriptionPurchaseLineItem {
     pub product_id: Option<String>,
     /// When the item expired, or will expire unless it is extended, for
     /// example by a renewal.
+    ///
+    /// Absent for the product a deferred change leads to, until the change
+    /// takes effect. While the first payment is pending it is
+    /// `1970-01-01T00:00:00Z`.
+    ///
+    /// A later time does not mean that the item was renewed: while Google Play
+    /// renewed a test subscription, which took up to three minutes, each
+    /// answer had another time, about two minutes ahead. The item has another
+    /// [`latest_successful_order_id`](Self::latest_successful_order_id) once
+    /// it is renewed.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "crate::serde_util::google_datetime"
@@ -512,15 +575,26 @@ pub struct SubscriptionPurchaseLineItem {
     /// Present if the item is prepaid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prepaid_plan: Option<PrepaidPlan>,
-    /// The base plan and offer the item was bought with.
+    /// The base plan and offer the item was bought with. Google's guide says
+    /// that a transition to another plan of the product changes it, but it went
+    /// on naming the old plan, also after the next renewal. The plan the item
+    /// has moved to is the one that
+    /// [`plan_transition_details`](AutoRenewingPlan::plan_transition_details)
+    /// names. A transition to a plan of another product adds an item, which
+    /// names its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_details: Option<OfferDetails>,
-    /// The pricing phase the item is in.
+    /// The pricing phase the item is in. It says nothing for an item the user
+    /// does not own yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer_phase: Option<OfferPhase>,
-    /// ID of the latest successful order for the item. Absent while the user
-    /// does not own the item yet, and where there is no order, as Google says of
-    /// purchases with a promo code. So do not use it as a key in your records.
+    /// ID of the latest successful order for the item. Absent for the product a
+    /// deferred change leads to, until the change takes effect, and where there
+    /// is no order, as Google says of purchases with a promo code. So do not use
+    /// it as a key in your records. Nor does it mean that the user paid: a
+    /// purchase whose first payment is pending has one. An item that ended when
+    /// it moved to a plan of another product went on having the newest order of
+    /// the purchase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_successful_order_id: Option<String>,
     /// The promotion applied at signup, if any.
@@ -532,7 +606,9 @@ pub struct SubscriptionPurchaseLineItem {
     /// Present if another product is set to replace the item later.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferred_item_replacement: Option<DeferredItemReplacement>,
-    /// Present if the item is set to be removed later.
+    /// Present if the item is set to be removed at the next renewal. From then
+    /// on this is absent, and the item is still listed, with the time it
+    /// expired.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferred_item_removal: Option<DeferredItemRemoval>,
     /// Developer-targeted offers registered for the item.
@@ -553,6 +629,8 @@ impl SubscriptionPurchaseLineItem {
 #[non_exhaustive]
 pub struct AutoRenewingPlan {
     /// Whether the item is set to renew, that is, the user has not cancelled.
+    /// It stays true while the cancellation of an installment plan is
+    /// [pending](InstallmentPlan::pending_cancellation).
     #[serde(skip_serializing_if = "is_default")]
     pub auto_renew_enabled: bool,
     /// The current recurring price, before discounts and taxes.
@@ -564,7 +642,11 @@ pub struct AutoRenewingPlan {
     /// The latest price step-up that needs the user's consent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_step_up_consent_details: Option<PriceStepUpConsentDetails>,
-    /// The commitment of an installment plan and its state.
+    /// The commitment of an installment plan and its state. For a plan that goes
+    /// on from month to month after its commitment, it was absent from the last
+    /// committed payment on. A pending cancellation was not to be seen any more
+    /// then, and still the item expired at the end of that period. For a plan
+    /// whose commitment starts again, both stayed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installment_details: Option<InstallmentPlan>,
     /// The latest plan transition attached to the item.
@@ -774,7 +856,8 @@ pub struct SubscriptionItemPriceChangeDetails {
     #[serde(skip_serializing_if = "is_default")]
     pub price_change_state: PriceChangeState,
     /// The renewal at which the new price starts to apply. It can move later,
-    /// for example because of a pause. Present until the change takes effect.
+    /// for example because of a pause. Present until the change takes effect
+    /// or the subscription is cancelled.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "crate::serde_util::google_datetime"
@@ -789,7 +872,8 @@ string_enum! {
         Unspecified => "PRICE_CHANGE_MODE_UNSPECIFIED",
         /// The price goes down.
         PriceDecrease => "PRICE_DECREASE",
-        /// The price goes up and the user has to accept it.
+        /// The price goes up and the user has to accept it. If they do not, the
+        /// subscription expires at the renewal the new price would start with.
         PriceIncrease => "PRICE_INCREASE",
         /// The price goes up unless the user opts out.
         OptOutPriceIncrease => "OPT_OUT_PRICE_INCREASE",
@@ -803,11 +887,13 @@ string_enum! {
         Unspecified => "PRICE_CHANGE_STATE_UNSPECIFIED",
         /// Waiting for the user to agree.
         Outstanding => "OUTSTANDING",
-        /// Confirmed, and not applied yet.
+        /// Confirmed, and not applied yet. A decrease, and an increase the user
+        /// can opt out of, came confirmed from the start.
         Confirmed => "CONFIRMED",
         /// Applied: the user is charged the new price.
         Applied => "APPLIED",
-        /// Cancelled.
+        /// The price change was cancelled. When it was the user who cancelled
+        /// the subscription, the change stayed in the state it was in.
         Canceled => "CANCELED",
     }
 }
@@ -860,10 +946,13 @@ pub struct InstallmentPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsequent_committed_payments_count: Option<i32>,
     /// Number of committed payments still to be made in this renewal cycle.
+    /// With a commitment of three that starts again it was 2, 1 and 0 after
+    /// the first three payments, and 2 after the fourth.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_committed_payments_count: Option<i32>,
     /// Present if the plan is set to cancel once the committed payments are
-    /// made.
+    /// made. Until then the subscription stays active, and has no
+    /// [`canceled_state_context`](SubscriptionPurchaseV2::canceled_state_context).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_cancellation: Option<PendingCancellation>,
 }
@@ -900,11 +989,13 @@ pub struct TransitionInfo {
     /// Where the transition stands.
     #[serde(skip_serializing_if = "is_default")]
     pub transition_state: TransitionState,
-    /// The default price of the base plan the item moves to.
+    /// The default price of the base plan the item moves to. It came once the
+    /// transition had started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<Money>,
     /// When the transition is expected. It can move later, for example
-    /// because of a pause or an account hold.
+    /// because of a pause or an account hold, and it moved by one renewal when
+    /// the transition started. Absent once the transition is completed.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "crate::serde_util::google_datetime"
@@ -917,7 +1008,8 @@ string_enum! {
     pub enum TransitionState {
         /// Not specified.
         Unspecified => "TRANSITION_STATE_UNSPECIFIED",
-        /// Scheduled for the future.
+        /// Scheduled for the future. It was still so once the subscription was
+        /// cancelled, and after it had ended, though the item renews no more.
         Scheduled => "SCHEDULED",
         /// Started: the user has been notified.
         InProgress => "IN_PROGRESS",
@@ -966,13 +1058,16 @@ pub struct CanceledStateContext {
 #[non_exhaustive]
 pub struct UserInitiatedCancellation {
     /// When the user cancelled. Access can continue after this time: the
-    /// expiry time of the line items decides.
+    /// expiry time of the line items decides. After a
+    /// [pending cancellation](InstallmentPlan::pending_cancellation) it was the
+    /// time the commitment ended.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "crate::serde_util::google_datetime"
     )]
     pub cancel_time: Option<Timestamp>,
-    /// What the user answered in the cancellation survey.
+    /// What the user answered in the cancellation survey of the Play Store. It
+    /// was gone once the backend had cancelled the subscription too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancel_survey_result: Option<CancelSurveyResult>,
 }
