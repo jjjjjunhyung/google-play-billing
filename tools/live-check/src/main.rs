@@ -29,8 +29,10 @@ live-check act <action>
       withdraw-offer          GPB_ACT_OFFER names
       refund,                 for either kind of purchase
       refund-and-revoke
-    revoke refunds the time that was left. A prepaid plan, and a subscription
-    that is paused, on hold or in its grace period, it refunds in full.
+    revoke refunds the time that was left. Google Play refuses that, and the
+    action fails, once the latest order was refunded in full or only the time
+    that defer added is left. A prepaid plan, and a subscription that is
+    paused, on hold or in its grace period, it refunds in full.
 live-check push-token
     Checks a token Google signed for a service account, as Pub/Sub sends
     with each push of an authenticated push subscription, with the push
