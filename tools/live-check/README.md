@@ -138,8 +138,8 @@ a test subscription, pauses it, cancels it and restores it. For one that has
 expired, open the page with `?sku=PRODUCT_ID&package=APPLICATION_ID` to
 subscribe again.
 
-What each case gave, and the version of the crate it was last tried with. A run
-prints that version first, and the API revision the crate mirrors:
+What each case gave, and the release it was last tried for. A run prints the
+version of the crate first, and the API revision the crate mirrors:
 
 | Case | How to make it | What has to come out | What came | Last tried |
 | --- | --- | --- | --- | --- |
@@ -148,11 +148,13 @@ prints that version first, and the API revision the crate mirrors:
 | Slow payment, declined | Slow test card that declines | `ONE_TIME_PRODUCT_CANCELED` | As expected. Not on the list of voided purchases | 0.2.12, 2026-12-22 |
 | Not acknowledged | Leave a purchase alone | Voided after five minutes | As expected, with Google as the source | 0.2.12, 2026-12-22 |
 | Chargeback | Test card that approves, then charges back, with `GPB_DECLINE_REFUNDS=true` | A refund review with its token, and an answer Google Play accepts | As expected. The review came two minutes after the purchase, and the refund five minutes after the review, whatever the answer said | 0.2.12, 2026-12-22 |
+| Product from a promo code | Redeem a code for it in the Play Store on the web | `ONE_TIME_PRODUCT_PURCHASED`, purchased, without an order ID | As expected, and acknowledged already. It is not marked as a test purchase. A second request to consume it was refused with a `400` | 1.0.0, 2026-12-25 |
 | Subscription bought | `watch` with `GPB_ACKNOWLEDGE=true` | `SUBSCRIPTION_PURCHASED`, active, acknowledged | As expected | 0.3.1, 2026-12-23 |
+| Subscription with a promo code | Redeem a code for it there, then subscribe in the app with a test card | `SUBSCRIPTION_PURCHASED`, active, in a free trial | As expected, with an order. The trial was as long as the code says, and not cut to minutes. Google Play revoked it when nobody had acknowledged it for five minutes | 1.0.0, 2026-12-25 |
 | Renewed | Wait five minutes | `SUBSCRIPTION_RENEWED`, a later expiry, a new order | As expected | 0.2.12, 2026-12-22 |
 | Payment problem | Change the card to the one that always declines, and back | Grace period with access, hold without, then recovered | As expected. After its sixth renewal a subscription just expires | 0.3.1, 2026-12-23 |
 | Cancelled and restored | In the Play Store | `SUBSCRIPTION_CANCELED` with access, `SUBSCRIPTION_RESTARTED` | As expected | 0.2.12, 2026-12-22 |
-| Cancelled by the backend | `act cancel` | Cancelled, with access until it expires | As expected. The user can restore it | 0.3.1, 2026-12-23 |
+| Cancelled by the backend | `act cancel` | Cancelled, with access until it expires | As expected. The user can restore it | 1.0.0, 2026-12-25 |
 | Resubscribed | After it expired, in the Play Store | `outOfAppPurchaseContext` until acknowledged, and then the account IDs | As expected, under a new token without a linked one | 0.2.12, 2026-12-22 |
 | Paused | In the Play Store | `SUBSCRIPTION_PAUSED` without access | As expected. `pausedStateContext` is there from the moment the pause is asked for, and `SUBSCRIPTION_RECOVERED` comes when it ends by itself | 0.3.1, 2026-12-23 |
 | Deferred | `act defer` | A later expiry | As expected | 0.3.1, 2026-12-23 |
