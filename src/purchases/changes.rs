@@ -145,7 +145,10 @@ string_enum! {
         Unspecified => "CANCELLATION_TYPE_UNSPECIFIED",
         /// The user asked for it. Only the next renewal is stopped, and the
         /// subscription can be restored. The commitment of an installment
-        /// plan still has to be paid to its end.
+        /// plan still has to be paid to its end. Until then the subscription
+        /// stays active, with a
+        /// [pending cancellation](super::InstallmentPlan::pending_cancellation).
+        /// With no payment of it left, it was cancelled at once.
         UserRequestedStopRenewals => "USER_REQUESTED_STOP_RENEWALS",
         /// The developer asked for it. The next payment is stopped, and the
         /// subscription cannot be restored. The rest of the commitment of an
@@ -201,7 +204,10 @@ impl RevocationContext {
     }
 
     /// A revocation that refunds the part of what the user paid that covers
-    /// the time the subscription had left.
+    /// the time the subscription had left. Google Play refuses it for a
+    /// prepaid plan, for a subscription that is paused, on hold or in its
+    /// grace period, and for one whose latest order was refunded in full
+    /// already. [`full_refund`](Self::full_refund) takes each of them back.
     pub fn prorated_refund() -> Self {
         Self {
             prorated_refund: Some(RevocationContextProratedRefund {}),
@@ -211,6 +217,13 @@ impl RevocationContext {
 
     /// A revocation of one item of a subscription with add-ons, named by its
     /// product ID.
+    ///
+    /// Fetch the purchase afterwards to see that the item has ended. Of two
+    /// items that were paid for with one order, only the first was revoked:
+    /// Google Play accepted the request for the second too, but that item went
+    /// on and renewed, and could be revoked only then. To take back everything,
+    /// use [`full_refund`](Self::full_refund), which also ended the item that
+    /// was left.
     pub fn item_based_refund(product_id: impl Into<String>) -> Self {
         Self {
             item_based_refund: Some(RevocationContextItemBasedRefund {
@@ -264,8 +277,8 @@ pub struct RevocationContextItemBasedRefund {
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct DeferralContext {
-    /// How much later every item of the subscription expires. Google Play
-    /// requires it.
+    /// How much later every item of the subscription expires that has not
+    /// ended. Google Play requires it.
     #[serde(
         with = "crate::serde_util::option_google_duration",
         skip_serializing_if = "Option::is_none"
@@ -306,7 +319,8 @@ impl DeferralContext {
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct DeferSubscriptionPurchaseResponse {
-    /// When each item of the subscription expires after the deferral.
+    /// When each item of the subscription expires after the deferral, without
+    /// the items that had ended.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub item_expiry_time_details: Vec<ItemExpiryTimeDetails>,
 }
@@ -390,7 +404,8 @@ impl SchedulePlanTransitionRequest {
     }
 
     /// A transition that cannot be cancelled, for a user who cannot stay on
-    /// their plan whatever they do.
+    /// their plan whatever they do. Neither the answer nor the purchase says
+    /// that it is one: they look as for a tentative transition.
     pub fn definite(
         product_id: impl Into<String>,
         earliest_transition_effective_time: Timestamp,

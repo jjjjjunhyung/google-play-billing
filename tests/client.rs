@@ -1070,6 +1070,7 @@ async fn tells_an_error_for_a_token_google_play_has_no_purchase_for() {
         // A purchase that is no longer kept.
         (410, Some("purchaseTokenNoLongerValid"), true),
         (410, Some("subscriptionNoLongerAvailable"), true),
+        (410, Some("subscriptionPurchaseNoLongerAvailable"), true),
         (410, Some("subscriptionExpired"), false),
         // Nothing that Google Play says.
         (404, None, false),

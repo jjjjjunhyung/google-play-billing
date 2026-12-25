@@ -185,17 +185,17 @@ async fn product(app: App<'_>, purchase_token: &str) -> Result<(), Error> {
             let offer = item.product_offer_details.as_ref();
             let left = offer.and_then(|offer| offer.refundable_quantity.or(offer.quantity));
             println!(
-                "one-time product: leaves {} of {product_id}, needs consumption \
-                 if it can be bought again {}",
+                "one-time product: leaves {} of {product_id}",
                 left.unwrap_or(1),
-                purchase.needs_consumption(product_id),
             );
         }
     }
     println!(
-        "one-time product: {}, needs acknowledgement {}",
+        "one-time product: {}, needs acknowledgement {}, or consumption if it \
+         can be bought again {}",
         purchase.purchase_state(),
         purchase.needs_acknowledgement(),
+        purchase.needs_consumption(|_| true),
     );
     Ok(())
 }

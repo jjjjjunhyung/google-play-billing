@@ -100,7 +100,9 @@ pub struct VoidedPurchase {
     pub voided_reason: VoidedReason,
     /// How many items a refund of part of a multi-quantity purchase voided.
     /// Such refunds are listed only when the request asks for them. Absent
-    /// when the purchase is void as a whole.
+    /// when the purchase is void as a whole, and also for an order of which
+    /// one subscription item was revoked: nothing in the entry says that the
+    /// other items go on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voided_quantity: Option<i32>,
 }

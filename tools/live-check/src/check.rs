@@ -739,7 +739,7 @@ impl Session {
         match product_id {
             Some(product_id)
                 if self.config.consume.contains(&product_id)
-                    && purchase.needs_consumption(&product_id) =>
+                    && purchase.needs_consumption(|id| id == product_id) =>
             {
                 let method = "purchases.products.consume";
                 let consumed_now = app.products().consume(&product_id, token);
