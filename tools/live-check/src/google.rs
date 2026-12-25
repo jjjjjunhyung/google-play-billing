@@ -57,6 +57,7 @@ const REASONS: &[&str] = &[
     "badRequest",
     "concurrentUpdate",
     "developerDoesNotOwnApplication",
+    "failedPrecondition",
     "forbidden",
     "insufficientPermissions",
     "internalError",
