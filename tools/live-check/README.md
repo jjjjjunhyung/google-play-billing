@@ -141,8 +141,9 @@ subscribe again.
 
 What each case gave, and the release it was last tried for. The cases marked
 1.0.0 were tried while that release was being made, before `ReqwestTransport`
-got its builder. A run prints the version of the crate first, and the API
-revision the crate mirrors.
+got its builder. Once it had it, test purchases were acknowledged, consumed,
+deferred, cancelled, revoked and refunded again, and nothing failed. A run
+prints the version of the crate first, and the API revision the crate mirrors.
 
 | Case | How to make it | What has to come out | What came | Last tried |
 | --- | --- | --- | --- | --- |
