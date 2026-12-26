@@ -46,6 +46,8 @@ plans, changes of plan and of price, refunds, revocations and promo codes.
 - After a fetch of Google's keys that took 10 seconds to fail, a `PushVerifier`
   fetches none for the next 10 seconds, as it did after one that ran into the
   time limit. Pushes that need a fetch fail at once until then.
+- The documentation of `Transport` says that a transport of your own keeps what it
+  adds to a request, such as the password of a proxy, out of the answers.
 - The documentation of `rtdn` and the `push_endpoint` example say how to answer
   a push before Pub/Sub sends it again.
 - The documentation of `purchases` says how to give a one-time product and take it
@@ -130,6 +132,13 @@ plans, changes of plan and of price, refunds, revocations and promo codes.
 - The error of a request whose HTTP/2 connection the server closed does not
   repeat the text the server sent along. It could quote the path of a request,
   and with it a purchase token. The error says why the connection was closed.
+- An error does not repeat the password of a proxy that the environment names.
+  With a `base_url` that uses `http`, a request that goes through the proxy tells
+  it the password, and the proxy could quote that in its answer. The error of such
+  a request has no message and no domain, and of the status names and the reasons
+  only those that this crate knows.
+- With `ClientBuilder::fetch_retries`, an error does not repeat an access token
+  that an earlier try of the call sent. Only the last one was left out.
 - The errors of `Subscriptions::acknowledge_with` do not repeat the account ID,
   the profile ID and the developer payload. Those of `Orders::review_refund`
   have no message and no domain if the request lists usage events, and of the

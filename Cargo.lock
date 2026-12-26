@@ -436,6 +436,7 @@ dependencies = [
  "gcp_auth",
  "h2",
  "http",
+ "hyper-util",
  "jiff",
  "log",
  "reqwest",

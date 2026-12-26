@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use google_play_billing::client::{
-    Client, Error, ReqwestTransport, StaticToken, TokenFuture, TokenSource, VoidedPurchasesQuery,
+    Client, ClientBuilder, Error, ReqwestTransport, StaticToken, TokenFuture, TokenSource,
+    VoidedPurchasesQuery,
 };
 use google_play_billing::external_transactions::{
     ExternalSubscriptionType, ExternalTransaction, ExternalTransactionAddress, Price,
@@ -2431,10 +2432,11 @@ async fn sends_a_request_once_whose_answer_is_lost() {
     assert_eq!(taken.load(Ordering::SeqCst), 1);
 }
 
+/// `someone:hunter$2`, as a proxy is told who asks.
+const PROXY_CREDENTIALS: &str = "c29tZW9uZTpodW50ZXIkMg==";
+
 #[tokio::test]
 async fn asks_the_proxy_it_was_given_for_a_connection() {
-    // `someone:hunter$2`
-    const ENCODED: &str = "c29tZW9uZTpodW50ZXIkMg==";
     start_logging();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -2464,14 +2466,110 @@ async fn asks_the_proxy_it_was_given_for_a_connection() {
     assert!(error.is_connect(), "{error:?}");
     let asked = String::from_utf8(heard.try_recv().unwrap()).unwrap();
     assert!(asked.starts_with("CONNECT play.invalid:443 "), "{asked}");
-    assert!(asked.contains(&format!("Basic {ENCODED}")), "{asked}");
+    assert!(
+        asked.contains(&format!("Basic {PROXY_CREDENTIALS}")),
+        "{asked}"
+    );
     assert!(!asked.contains("_TOKEN"), "{asked}");
     let logged = logged();
     assert!(logged.contains(&address.to_string()), "{logged}");
     for text in [all_text(&error), logged] {
         assert!(!text.contains("hunter"), "{text}");
-        assert!(!text.contains(ENCODED), "{text}");
+        assert!(!text.contains(PROXY_CREDENTIALS), "{text}");
     }
+}
+
+/// Starts an HTTP proxy that turns every request down and repeats what it was
+/// told, also in words of its own: for the token `PAGE` in a page, for any other
+/// in Google's error format.
+fn proxy_repeating_requests() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = String::from_utf8(read_request(&mut stream)).unwrap();
+            let said = format!("someone:hunter$2 asked {request}");
+            let body = if request.contains("PAGE") {
+                format!("<pre>{said}</pre>")
+            } else {
+                let reason = json!({
+                    "domain": "hunter$2",
+                    "reason": "purchaseTokenNoLongerValid",
+                    "message": said,
+                });
+                json!({ "error": { "status": "hunter$2", "message": said, "errors": [reason] } })
+                    .to_string()
+            };
+            let head = format!(
+                "HTTP/1.1 410 Gone\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all((head + &body).as_bytes());
+        }
+    });
+    format!("http://someone:hunter%242@{address}")
+}
+
+/// Sends requests through the proxy above, and looks for its password in the
+/// errors and in the log.
+async fn check_errors_of_the_proxy(client: ClientBuilder) {
+    start_logging();
+    let client = client
+        .token_source(StaticToken::new("ACCESS_TOKEN"))
+        .base_url("http://play.invalid/")
+        .build()
+        .unwrap();
+    for (purchase_token, is_invalid) in [("PAGE", false), ("TOKEN", true)] {
+        let error = client
+            .app(PACKAGE)
+            .subscriptions()
+            .get(purchase_token)
+            .await
+            .unwrap_err();
+
+        let text = all_text(&error) + &logged();
+        assert!(!text.contains("hunter"), "{text}");
+        assert!(!text.contains(PROXY_CREDENTIALS), "{text}");
+        let error = error.as_api_error().unwrap();
+        assert_eq!((error.status, error.message.as_str()), (410, ""));
+        assert_eq!(error.is_invalid_purchase_token(), is_invalid, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn error_does_not_reveal_the_password_of_a_proxy_that_repeats_it() {
+    let transport = ReqwestTransport::builder()
+        .proxy(proxy_repeating_requests())
+        .build()
+        .unwrap();
+
+    check_errors_of_the_proxy(Client::with_transport(transport)).await;
+}
+
+/// Runs the test below in a process of its own, for it needs another
+/// environment.
+#[test]
+fn error_does_not_reveal_the_password_of_a_proxy_of_the_environment() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "goes_through_the_proxy_of_the_environment"])
+        .arg("--ignored")
+        .env("HTTP_PROXY", proxy_repeating_requests())
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        // Set for a CGI program, which takes no proxy from its environment.
+        .env_remove("REQUEST_METHOD")
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("1 passed"), "{output:?}");
+}
+
+#[ignore = "needs a proxy in the environment"]
+#[tokio::test]
+async fn goes_through_the_proxy_of_the_environment() {
+    check_errors_of_the_proxy(Client::builder()).await;
 }
 
 #[test]
