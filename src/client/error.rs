@@ -27,6 +27,19 @@ const PERMISSION_REASONS: [&str; 2] = ["permissionDenied", "userInsufficientPerm
 /// The reason that says that something else was changing the purchase.
 const CONCURRENT_UPDATE: &str = "concurrentUpdate";
 
+/// The reasons that say that there is no purchase under a purchase token, each
+/// after the status it comes with.
+const NO_PURCHASE_REASONS: [(u16, &str); 8] = [
+    (400, "invalid"),
+    (400, "invalidValue"),
+    (400, "purchaseTokenMismatch"),
+    (404, "notFound"),
+    (404, "unsupportedDocType"),
+    (410, "purchaseTokenNoLongerValid"),
+    (410, "subscriptionNoLongerAvailable"),
+    (410, "subscriptionPurchaseNoLongerAvailable"),
+];
+
 /// What stands in an error for a purchase token the server echoed.
 const PURCHASE_TOKEN: &str = "[purchase token]";
 
@@ -213,9 +226,10 @@ fn undecodable(mut unreadable: Unreadable, blotter: &mut Blotter<'_>) -> Error {
 /// The error of a [refund review](super::Orders::review_refund) that lists how
 /// the user used the purchase has less, as any text can repeat that. It has no
 /// message, the name of the status only if it is one of Google's canonical
-/// codes, and only the reasons that say that a quota ran out, that the caller
-/// may not do this, or that something else was changing the purchase. These have
-/// no domain and no message.
+/// codes, and only the reasons that the methods here look for. These have no
+/// domain and no message. The same holds for a request that itself tells a
+/// proxy a password, as one to an `http`
+/// [`base_url`](super::ClientBuilder::base_url) can.
 ///
 /// The `Debug` output shows whether there is a
 /// [`retry_after`](Self::retry_after), and not how long it is: the number
@@ -230,8 +244,7 @@ pub struct ApiError {
     /// the beginning of the body, or nothing if the request carried in its body
     /// what is kept out of errors: a refund review, the report of an external
     /// transaction with its token, or an acknowledgement that names the user.
-    /// Nothing also for a refund review that lists how the user used the
-    /// purchase.
+    /// Nothing also for the requests whose errors [have less](ApiError).
     pub message: String,
     /// Google's name for the status, such as `NOT_FOUND`, if the body had one.
     ///
@@ -298,10 +311,9 @@ impl ApiError {
             .any(|entry| entry.reason.as_deref() == Some(reason))
     }
 
-    /// Leaves out what may repeat something the request said of the user. What
-    /// stays is what this crate has a constant for: Google's names of the
-    /// status, and the reasons that a request which changes something can be
-    /// judged by.
+    /// Leaves out every text that the server chose. What stays is what this
+    /// crate has a constant for: Google's names of the status, and the reasons
+    /// that the methods here look for.
     pub(super) fn keep_known_names(&mut self) {
         self.message.clear();
         self.status_name = canonical(self.status_name.as_deref()).map(str::to_owned);
@@ -311,6 +323,9 @@ impl ApiError {
                 QUOTA_REASONS.contains(&reason)
                     || PERMISSION_REASONS.contains(&reason)
                     || reason == CONCURRENT_UPDATE
+                    || NO_PURCHASE_REASONS
+                        .iter()
+                        .any(|&(_, known)| known == reason)
             })
         });
         self.has_every_reason &= self.reasons.len() == given;
@@ -384,24 +399,14 @@ impl ApiError {
     /// a proxy, or of a wrong
     /// [`base_url`](crate::client::ClientBuilder::base_url).
     pub fn is_invalid_purchase_token(&self) -> bool {
-        if !self.operation.fetches_a_purchase() {
-            return false;
-        }
-        let known: &[&str] = match self.status {
-            400 => &["invalid", "invalidValue", "purchaseTokenMismatch"],
-            404 => &["notFound", "unsupportedDocType"],
-            410 => &[
-                "purchaseTokenNoLongerValid",
-                "subscriptionNoLongerAvailable",
-                "subscriptionPurchaseNoLongerAvailable",
-            ],
-            _ => return false,
-        };
         let is_known = |entry: &ErrorReason| {
             let reason = entry.reason.as_deref();
-            reason.is_some_and(|reason| known.contains(&reason))
+            reason.is_some_and(|reason| NO_PURCHASE_REASONS.contains(&(self.status, reason)))
         };
-        self.has_every_reason && !self.reasons.is_empty() && self.reasons.iter().all(is_known)
+        self.operation.fetches_a_purchase()
+            && self.has_every_reason
+            && !self.reasons.is_empty()
+            && self.reasons.iter().all(is_known)
     }
 
     /// Whether Google named the status `ALREADY_EXISTS`: what the request

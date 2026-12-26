@@ -298,6 +298,7 @@ use call::{Decoder, Prepared};
 pub(crate) use error::TimedOut;
 use error::{ACCOUNT_ID, Blotter, BodyText, DEVELOPER_PAYLOAD, PROFILE_ID, Secret};
 pub(crate) use operation::methods;
+use transport::ToldProxyWhoAsks;
 
 use crate::clock;
 use crate::external_transactions::{ExternalTransaction, RefundExternalTransactionRequest};
@@ -504,7 +505,7 @@ impl Client {
         } else {
             // The status says what went wrong even when the body that came
             // with it could not be read to its end.
-            let error = ApiError::from_response(
+            let mut error = ApiError::from_response(
                 operation,
                 head.status.as_u16(),
                 body.as_deref().unwrap_or_default(),
@@ -512,6 +513,9 @@ impl Client {
                 clock::now(),
                 &mut blotter,
             );
+            if head.extensions.get::<ToldProxyWhoAsks>().is_some() {
+                error.keep_known_names();
+            }
             if error.refuses_access_token {
                 inner.tokens.discard_access_token(&access_token);
                 tokens.refused = Some(access_token);
