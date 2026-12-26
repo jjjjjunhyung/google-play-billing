@@ -106,7 +106,9 @@ plans, changes of plan and of price, refunds, revocations and promo codes.
   `grants_access`, `items_granting_access` and the methods like them gave the user
   the new product for those seconds. They go by the `startTime` now, which Google
   Play sends once a subscription is granted. So a purchase you make up for a test
-  needs one next to its `linkedPurchaseToken`.
+  needs one next to its `linkedPurchaseToken`. Where a purchase looks unpaid only
+  because `ClientBuilder::skip_unreadable_details` skipped its `startTime` or its
+  `deferredItemReplacement`, the fetch fails.
 - `SubscriptionPurchaseV2::items_granting_access`, and `grants_access_to` with
   it, keep the old item while a deferred change of plan takes effect. For some
   seconds Google Play called the purchase active, its old item expired and its

@@ -2,7 +2,8 @@
 
 /// The members a purchase can be read without. None of them says whether,
 /// until when or for whom the purchase gives access to a product, whether it
-/// is acknowledged, or whether it is a test purchase.
+/// is acknowledged, or whether it is a test purchase, except for the
+/// [`DETAILS_OF_A_PAID_CHANGE`].
 ///
 /// `ClientBuilder::skip_unreadable_details` lists them for its users.
 pub(crate) const DETAILS: &[&str] = &[
@@ -33,6 +34,10 @@ pub(crate) const DETAILS: &[&str] = &[
     "startTime",
     "subscribeWithGoogleInfo",
 ];
+
+/// Those of the [`DETAILS`] that tell a change of plan or a top-up from one that
+/// was never paid for: `SubscriptionPurchaseV2::is_unpaid_change` goes by them.
+pub(crate) const DETAILS_OF_A_PAID_CHANGE: &[&str] = &["deferredItemReplacement", "startTime"];
 
 /// Every member name of the responses the client reads, in sorted order.
 ///

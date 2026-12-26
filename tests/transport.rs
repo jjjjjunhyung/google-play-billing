@@ -1438,6 +1438,40 @@ async fn an_unreadable_detail_does_not_hide_what_has_to_be_readable() {
 }
 
 #[tokio::test]
+async fn does_not_take_a_paid_change_for_an_unpaid_one() {
+    for (body, expected) in [
+        (
+            r#"{ "linkedPurchaseToken": "OLD", "regionCode": 7, "startTime": 7 }"#,
+            Err("`startTime`"),
+        ),
+        (
+            r#"{ "linkedPurchaseToken": "OLD", "lineItems": [{ "deferredItemReplacement": 7 }] }"#,
+            Err("`lineItems[0].deferredItemReplacement`"),
+        ),
+        // Neither of them is there, so it was not paid for.
+        (
+            r#"{ "linkedPurchaseToken": "OLD", "regionCode": 7 }"#,
+            Ok("regionCode"),
+        ),
+    ] {
+        let client = client_skipping_details(body);
+
+        let answer = client.app(PACKAGE).subscriptions().get("TOKEN").raw();
+        let answer = answer.await.unwrap();
+
+        match (answer.decoded(), expected) {
+            (Ok(_), Ok(detail)) => assert_eq!(answer.skipped_details(), [detail]),
+            (Err(error), Err(member)) => {
+                let reason = error.source().unwrap().to_string();
+                assert!(reason.contains(member), "{reason}");
+                assert!(answer.skipped_details().is_empty(), "{answer:?}");
+            }
+            (decoded, _) => panic!("{body}: {decoded:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn finds_a_detail_however_the_answer_is_written() {
     for body in [
         // An escape in its name.
