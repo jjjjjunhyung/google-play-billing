@@ -20,7 +20,7 @@ default = ["reqwest", "gcp-auth"]
 client = ["dep:http", "dep:tokio", "dep:url"]
 # The transport the client uses unless it is given another, built on
 # reqwest with rustls.
-reqwest = ["client", "dep:h2", "dep:reqwest", "reqwest/rustls"]
+reqwest = ["client", "dep:h2", "dep:hyper-util", "dep:reqwest", "reqwest/rustls"]
 # Access tokens from a service account key or Application Default Credentials.
 gcp-auth = ["client", "dep:gcp_auth", "gcp_auth/aws-lc-rs", "tokio/rt", "tokio/sync"]
 # Checks the token Pub/Sub sends with each push, against the public keys
@@ -46,6 +46,8 @@ h2 = { version = "0.4.2", optional = true }
 # The requests and responses a transport passes on, and the parser gcp_auth
 # hands the token_uri of a key to.
 http = { version = "1.1", optional = true }
+# How reqwest finds its proxies, to know when it tells one a password.
+hyper-util = { version = "0.1.18", features = ["client-proxy"], optional = true }
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 # The features pick the TLS, so that another choice can be added later.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "system-proxy"], optional = true }

@@ -62,6 +62,9 @@ pub type TransportFuture<'a> =
 ///   it returns, their sources included, and out of what it logs. The
 ///   `authorization` header is marked as sensitive, so its `Debug` output
 ///   does not show the token.
+/// - hands back no answer that repeats a secret which the transport itself
+///   added to the request, such as the password of a proxy. The client quotes
+///   an answer in its errors, and leaves out only what it sent itself.
 ///
 /// Every request carries an [`Operation`](super::Operation) among its
 /// extensions, which names the method it calls without the URL. Name
@@ -152,6 +155,12 @@ pub trait Transport: Send + Sync {
     /// headers have arrived.
     fn send(&self, request: Request<Vec<u8>>) -> TransportFuture<'_>;
 }
+
+/// Among the extensions of a response: the request itself told a proxy who asks,
+/// with a password. The answer can repeat that, in words of the proxy too.
+#[cfg_attr(not(feature = "reqwest"), allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct ToldProxyWhoAsks;
 
 /// The body of a response a [`Transport`] hands back: there already, or
 /// still on its way.
@@ -306,10 +315,12 @@ mod reqwest_transport {
     use std::fmt;
     use std::time::Duration;
 
-    use http::{Request, Response};
+    use http::uri::Scheme;
+    use http::{Request, Response, Uri};
+    use hyper_util::client::proxy::matcher::Matcher;
     use url::Url;
 
-    use super::{ResponseBody, Transport, TransportError, TransportFuture};
+    use super::{ResponseBody, ToldProxyWhoAsks, Transport, TransportError, TransportFuture};
     use crate::BoxError;
     use crate::client::{Error, LONGEST_LIMIT, USER_AGENT};
 
@@ -325,7 +336,11 @@ mod reqwest_transport {
     /// [`builder`](Self::builder), or to wrap it in a transport of your own,
     /// which can log, measure or retry the requests and leave the sending to
     /// this one. See [`Transport`] for an example.
-    pub struct ReqwestTransport(reqwest::Client);
+    pub struct ReqwestTransport {
+        client: reqwest::Client,
+        /// The proxies that `client` goes through.
+        proxies: Matcher,
+    }
 
     impl ReqwestTransport {
         /// Makes the transport, with a pool of connections of its own.
@@ -430,7 +445,8 @@ mod reqwest_transport {
 
         /// Sends every request through the HTTP proxy at `url`, such as
         /// `http://user:password@proxy.example.com:3128`. As in any URL, the
-        /// user name and the password are percent-encoded.
+        /// user name and the password are percent-encoded. No error repeats
+        /// them, also if the proxy does.
         ///
         /// It takes the place of the proxy that the environment names, such as
         /// in `HTTPS_PROXY`, which the transport uses otherwise. `NO_PROXY`
@@ -467,11 +483,13 @@ mod reqwest_transport {
         /// - one of the times is zero;
         /// - `reqwest` cannot set up its TLS.
         pub fn build(self) -> Result<ReqwestTransport, Error> {
-            finish(self.settings()?)
+            let (settings, proxies) = self.settings()?;
+            finish(settings, proxies)
         }
 
-        /// The settings as `reqwest` takes them.
-        fn settings(self) -> Result<reqwest::ClientBuilder, Error> {
+        /// The settings as `reqwest` takes them, and the proxies it goes through
+        /// with them.
+        fn settings(self) -> Result<(reqwest::ClientBuilder, Matcher), Error> {
             let times = [self.keep_alive_interval, self.keep_alive_timeout];
             if times
                 .iter()
@@ -502,13 +520,20 @@ mod reqwest_transport {
             if let Some(timeout) = self.connect_timeout.filter(can_be_kept) {
                 builder = builder.connect_timeout(timeout);
             }
-            if let Some(url) = &self.proxy {
-                builder = builder.proxy(proxy(url)?);
-            }
+            let proxies = if let Some(url) = &self.proxy {
+                let url = proxy_url(url)?;
+                let proxies = Matcher::builder().all(url.as_str()).build();
+                let proxy = reqwest::Proxy::all(url)
+                    .map_err(|error| Error::Configuration(error.without_url().into()))?;
+                builder = builder.proxy(proxy);
+                proxies
+            } else {
+                Matcher::from_system()
+            };
             for pem in &self.root_certificates {
                 builder = builder.tls_certs_merge(certificates(pem)?);
             }
-            Ok(builder)
+            Ok((builder, proxies))
         }
     }
 
@@ -525,9 +550,9 @@ mod reqwest_transport {
         }
     }
 
-    /// The proxy at `url`. `reqwest` passes over a URL that it cannot use and
+    /// The URL of a proxy. `reqwest` passes over one that it cannot use and
     /// connects without a proxy, so such a URL is refused here.
-    fn proxy(url: &str) -> Result<reqwest::Proxy, Error> {
+    fn proxy_url(url: &str) -> Result<Url, Error> {
         let refused = |why: &str| Error::Configuration(format!("the proxy URL {why}").into());
         // The error of the parser does not quote the URL.
         let url = Url::parse(url).map_err(|error| refused(&format!("is unusable: {error}")))?;
@@ -537,10 +562,10 @@ mod reqwest_transport {
         if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
             return Err(refused("must not have a path, a query or a fragment"));
         }
-        if url.as_str().parse::<http::Uri>().is_err() {
+        if url.as_str().parse::<Uri>().is_err() {
             return Err(refused("names a host that cannot be used"));
         }
-        reqwest::Proxy::all(url).map_err(|error| Error::Configuration(error.without_url().into()))
+        Ok(url)
     }
 
     /// The certificates in `pem`, of which there has to be one at least.
@@ -571,11 +596,14 @@ mod reqwest_transport {
         Ok(certificates)
     }
 
-    fn finish(builder: reqwest::ClientBuilder) -> Result<ReqwestTransport, Error> {
-        let client = builder
+    fn finish(
+        settings: reqwest::ClientBuilder,
+        proxies: Matcher,
+    ) -> Result<ReqwestTransport, Error> {
+        let client = settings
             .build()
             .map_err(|error| Error::Configuration(error.into()))?;
-        Ok(ReqwestTransport(client))
+        Ok(ReqwestTransport { client, proxies })
     }
 
     impl fmt::Debug for ReqwestTransport {
@@ -586,14 +614,26 @@ mod reqwest_transport {
         }
     }
 
+    impl ReqwestTransport {
+        /// Whether a request to `uri` itself tells a proxy who asks. One to an
+        /// `https` URL does not: the CONNECT request before it does, and no error
+        /// shows the answer to that.
+        fn tells_proxy_who_asks(&self, uri: &Uri) -> bool {
+            let proxy = self.proxies.intercept(uri);
+            uri.scheme() == Some(&Scheme::HTTP)
+                && proxy.is_some_and(|proxy| proxy.basic_auth().is_some())
+        }
+    }
+
     impl Transport for ReqwestTransport {
         fn send(&self, request: Request<Vec<u8>>) -> TransportFuture<'_> {
             Box::pin(async move {
+                let tells_proxy_who_asks = self.tells_proxy_who_asks(request.uri());
                 // The URL can hold a purchase token, so it is kept out of
                 // the errors.
                 let request = reqwest::Request::try_from(request)
                     .map_err(|error| TransportError::new(error.without_url()))?;
-                let response = self.0.execute(request).await.map_err(failure)?;
+                let response = self.client.execute(request).await.map_err(failure)?;
                 let status = response.status();
                 let version = response.version();
                 let headers = response.headers().clone();
@@ -605,6 +645,9 @@ mod reqwest_transport {
                 *head.status_mut() = status;
                 *head.version_mut() = version;
                 *head.headers_mut() = headers;
+                if tells_proxy_who_asks {
+                    head.extensions_mut().insert(ToldProxyWhoAsks);
+                }
                 Ok(head)
             })
         }
@@ -819,8 +862,8 @@ mod reqwest_transport {
 
         /// Has the transport speak HTTP/2 to a server without TLS.
         fn without_tls(builder: ReqwestTransportBuilder) -> ReqwestTransport {
-            let settings = builder.settings().unwrap();
-            finish(settings.http2_prior_knowledge().no_proxy()).unwrap()
+            let (settings, proxies) = builder.settings().unwrap();
+            finish(settings.http2_prior_knowledge().no_proxy(), proxies).unwrap()
         }
 
         /// The error of a request that gets no answer, if it fails within
@@ -903,7 +946,8 @@ mod reqwest_transport {
             builder: ReqwestTransportBuilder,
             address: SocketAddr,
         ) -> Result<u16, TransportError> {
-            let transport = finish(builder.settings().unwrap().no_proxy()).unwrap();
+            let (settings, proxies) = builder.settings().unwrap();
+            let transport = finish(settings.no_proxy(), proxies).unwrap();
             let request = Request::get(format!("https://{address}/"));
             let answer = transport.send(request.body(Vec::new()).unwrap()).await?;
             Ok(answer.status().as_u16())
@@ -923,6 +967,20 @@ mod reqwest_transport {
             let error = answer.expect("it went on waiting").unwrap_err();
             assert!(error.is_connect(), "{error:?}");
             assert!(error.is_timeout(), "{error:?}");
+        }
+
+        #[test]
+        fn only_a_request_over_http_tells_a_proxy_who_asks() {
+            for (proxy, over_http) in [
+                ("http://someone:hunter%242@127.0.0.1", true),
+                ("http://127.0.0.1", false),
+            ] {
+                let transport = ReqwestTransport::builder().proxy(proxy).build().unwrap();
+                let tells = |uri| transport.tells_proxy_who_asks(&Uri::from_static(uri));
+
+                assert_eq!(tells("http://play.example/"), over_http, "{proxy}");
+                assert!(!tells("https://play.example/"), "{proxy}");
+            }
         }
 
         /// Signed the certificate of [`server_behind_tls`]. Both were made for
