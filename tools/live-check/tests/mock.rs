@@ -502,26 +502,35 @@ async fn acknowledges_and_consumes_when_told_to() {
 
 #[tokio::test]
 async fn consumes_a_purchase_of_several_products_only_if_all_are_named() {
-    for (consume, consumed) in [
-        (&["coins-secret"][..], false),
-        (&["coins-secret", "sword-secret"], true),
+    const FRESH: &str = "CONSUMPTION_STATE_YET_TO_BE_CONSUMED";
+    const CONSUMED: &str = "CONSUMPTION_STATE_CONSUMED";
+    const BOTH: &[&str] = &["coins-secret", "sword-secret"];
+    const NOT_CONSUMED: &[&str] =
+        &["purchases.products.consume: the purchase is not consumed afterwards"];
+    for (consume, consumed, second_afterwards, findings) in [
+        (&["coins-secret"][..], false, Some(FRESH), &[][..]),
+        (BOTH, true, Some(CONSUMED), &[]),
+        (BOTH, true, Some(FRESH), NOT_CONSUMED),
+        (BOTH, true, None, NOT_CONSUMED),
     ] {
         let server = MockServer::start().await;
-        let several = |consumption: &str| {
+        let several = |first: &str, second: Option<&str>| {
             let mut purchase =
-                product_purchase("PURCHASED", "ACKNOWLEDGEMENT_STATE_PENDING", consumption);
+                product_purchase("PURCHASED", "ACKNOWLEDGEMENT_STATE_PENDING", first);
             let items = purchase["productLineItem"].as_array_mut().unwrap();
-            let mut second = items[0].clone();
-            second["productId"] = json!("sword-secret");
-            items.push(second);
+            if let Some(second) = second {
+                let mut item = items[0].clone();
+                item["productId"] = json!("sword-secret");
+                item["productOfferDetails"]["consumptionState"] = json!(second);
+                items.push(item);
+            }
             purchase
         };
-        let fresh = several("CONSUMPTION_STATE_YET_TO_BE_CONSUMED");
-        get_at_first(&server, &product_path(), fresh, 2).await;
+        get_at_first(&server, &product_path(), several(FRESH, Some(FRESH)), 2).await;
         get(
             &server,
             &product_path(),
-            several("CONSUMPTION_STATE_CONSUMED"),
+            several(CONSUMED, second_afterwards),
         )
         .await;
         let path = format!("purchases/products/coins-secret/tokens/{PRODUCT_TOKEN}:consume");
@@ -536,7 +545,7 @@ async fn consumes_a_purchase_of_several_products_only_if_all_are_named() {
         config.consume = consume.iter().map(|id| (*id).to_owned()).collect();
         let report = run(config, Mode::Inspect).await.unwrap();
 
-        assert_eq!(report.findings(), NONE, "{consume:?}");
+        assert_eq!(report.findings(), findings, "{consume:?}");
         assert_eq!(
             has_line(
                 &report,
