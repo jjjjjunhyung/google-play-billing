@@ -122,6 +122,19 @@ async fn verify_subscription(client: &Client, purchase_token: &str) -> Result<()
 - **A test purchase costs nothing.** It has a `test_purchase_context`, or a
   `test_purchase` if it is a subscription.
 
+The state of a subscription decides first:
+
+| State | Access |
+| --- | --- |
+| Active, or in its grace period after a failed payment | Yes |
+| Cancelled | Until it expires |
+| Any other, such as pending, on account hold, paused or expired | No |
+
+[`items_granting_access`] then gives the items that the user has right now, as
+an add-on can end while the rest goes on. A change of plan or a top-up that was
+never paid for gives nothing, though Google Play can call it active for some
+seconds.
+
 ## Real-time developer notifications
 
 A notification from Google Play says only that a purchase changed. Fetch the
@@ -242,7 +255,8 @@ next:
   Play Developer API, and the notification codes against its RTDN reference.
 - Test purchases made on an Android device were fetched, acknowledged,
   consumed, cancelled, deferred, refunded and revoked on Google Play itself. The
-  crate read every answer and every notification that came.
+  crate read every answer and every notification that came. See
+  [the cases, and what came of each](tools/live-check/README.md#what-to-try).
 - `PushVerifier` has checked a real token that Google signed for a service
   account.
 - Code that builds against 1.0 builds against every later 1.x release: they only
@@ -269,6 +283,7 @@ Google Play is a trademark of Google LLC.
 [App Store Server API]: https://developer.apple.com/documentation/appstoreserverapi
 [authentication for the push subscription]: https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions
 [feature flags]: https://docs.rs/google-play-billing/latest/google_play_billing/index.html#features
+[`items_granting_access`]: https://docs.rs/google-play-billing/latest/google_play_billing/purchases/struct.SubscriptionPurchaseV2.html#method.items_granting_access
 [`is_invalid_purchase_token`]: https://docs.rs/google-play-billing/latest/google_play_billing/client/struct.ApiError.html#method.is_invalid_purchase_token
 [Refusing a purchase]: https://docs.rs/google-play-billing/latest/google_play_billing/purchases/index.html#refusing-a-purchase
 [`PushVerifier`]: https://docs.rs/google-play-billing/latest/google_play_billing/rtdn/struct.PushVerifier.html
