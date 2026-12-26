@@ -81,8 +81,9 @@ impl ProductPurchaseV2 {
     /// Google's guidance is to give the user the product only in this state,
     /// not while the purchase is pending. A purchase that was refunded as a whole
     /// is not in it any more: take back what you gave for it, unless you made the
-    /// refund and let the user keep it. After a refund in part it stays in this
-    /// state, with fewer left. See
+    /// refund and let the user keep it. After a refund of some of the items it
+    /// stays in this state, with fewer left, and after one of a part of the price
+    /// with as many as before. See
     /// [Giving a one-time product](crate::purchases#giving-a-one-time-product).
     ///
     /// A purchase stays in this state once it is acknowledged or consumed, so

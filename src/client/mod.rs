@@ -1448,20 +1448,26 @@ impl<'a> Subscriptions<'a> {
     /// type alone, and no notification came. If the user had cancelled in the
     /// Play Store before, the reason they gave there was gone. So fetch the
     /// purchase first, and cancel only what is not
-    /// [cancelled](crate::purchases::SubscriptionState::Canceled) yet.
+    /// [cancelled](crate::purchases::SubscriptionState::Canceled) yet. If you
+    /// give its `etag` along, Google Play refuses the request when the
+    /// subscription has changed since. Then fetch it again.
     ///
     /// ```no_run
     /// use google_play_billing::client::{Client, Error};
-    /// use google_play_billing::purchases::{CancellationContext, CancellationType};
+    /// use google_play_billing::purchases::{
+    ///     CancellationContext, CancellationType, SubscriptionState,
+    /// };
     ///
     /// /// Stops the renewals of a user who asked for that outside the Play Store.
     /// async fn stop_renewals(client: &Client, purchase_token: &str) -> Result<(), Error> {
-    ///     let context = CancellationContext::new(CancellationType::UserRequestedStopRenewals);
-    ///     client
-    ///         .app("com.example.app")
-    ///         .subscriptions()
-    ///         .cancel(purchase_token, &context)
-    ///         .await
+    ///     let subscriptions = client.app("com.example.app").subscriptions();
+    ///     let purchase = subscriptions.get(purchase_token).await?;
+    ///     if purchase.subscription_state == SubscriptionState::Canceled {
+    ///         return Ok(());
+    ///     }
+    ///     let context = CancellationContext::new(CancellationType::UserRequestedStopRenewals)
+    ///         .with_etag(purchase.etag.unwrap_or_default());
+    ///     subscriptions.cancel(purchase_token, &context).await
     /// }
     /// ```
     ///
