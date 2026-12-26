@@ -10,6 +10,7 @@ use super::transport::TransportError;
 use super::{members, trace};
 use crate::BoxError;
 use crate::json::{self, Unreadable};
+use crate::purchases::SubscriptionPurchaseV2;
 
 /// The reasons that say that a quota ran out.
 const QUOTA_REASONS: [&str; 5] = [
@@ -201,8 +202,35 @@ pub(crate) fn decode_skipping_details<T: DeserializeOwned>(
     body: &[u8],
     blotter: &mut Blotter<'_>,
 ) -> Result<(T, Vec<String>), Error> {
-    let (value, mut skipped) = json::read_skipping(body, members::is_known, members::DETAILS)
-        .map_err(|unreadable| undecodable(unreadable, blotter))?;
+    let read = json::read_skipping(body, members::is_known, members::DETAILS);
+    name_what_was_skipped(read, blotter)
+}
+
+/// Reads the body of a subscription as [`decode_skipping_details`] does. If the
+/// purchase then looks like a change that was never paid for, it can do so for
+/// want of what was skipped. So it is read again without skipping that.
+pub(crate) fn decode_subscription_skipping_details(
+    body: &[u8],
+    blotter: &mut Blotter<'_>,
+) -> Result<(SubscriptionPurchaseV2, Vec<String>), Error> {
+    let mut read: Result<(SubscriptionPurchaseV2, _), _> =
+        json::read_skipping(body, members::is_known, members::DETAILS);
+    if matches!(&read, Ok((purchase, _)) if purchase.is_unpaid_change()) {
+        let details: Vec<_> = members::DETAILS
+            .iter()
+            .copied()
+            .filter(|detail| !members::DETAILS_OF_A_PAID_CHANGE.contains(detail))
+            .collect();
+        read = json::read_skipping(body, members::is_known, &details);
+    }
+    name_what_was_skipped(read, blotter)
+}
+
+fn name_what_was_skipped<T>(
+    read: Result<(T, Vec<String>), Unreadable>,
+    blotter: &mut Blotter<'_>,
+) -> Result<(T, Vec<String>), Error> {
+    let (value, mut skipped) = read.map_err(|unreadable| undecodable(unreadable, blotter))?;
     for detail in &mut skipped {
         *detail = blotter.blot(detail);
         trace::skipped(detail);

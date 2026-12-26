@@ -169,7 +169,7 @@ impl SubscriptionPurchaseV2 {
     /// for. Google Play gives the time at which a subscription was granted. Of
     /// a deferred change its guide says that the time comes only once the
     /// change takes effect, so there a missing one tells nothing.
-    fn is_unpaid_change(&self) -> bool {
+    pub(crate) fn is_unpaid_change(&self) -> bool {
         let deferred =
             |item: &SubscriptionPurchaseLineItem| item.deferred_item_replacement.is_some();
         self.linked_purchase_token.is_some()
