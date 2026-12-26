@@ -376,10 +376,11 @@ impl Client {
         }
     }
 
-    /// Reads the body of a purchase the way the client was told to.
-    fn purchase_decoder<T: DeserializeOwned>(&self) -> Decoder<T> {
+    /// Reads the body of a purchase the way the client was told to: `skipping`
+    /// the details it cannot read, or not.
+    fn purchase_decoder<T: DeserializeOwned>(&self, skipping: Decoder<T>) -> Decoder<T> {
         if self.inner.skip_unreadable_details {
-            error::decode_skipping_details
+            skipping
         } else {
             error::decode
         }
@@ -853,7 +854,9 @@ impl ClientBuilder {
     /// A purchase with more than 100 to leave out is an [`Error::Decode`] all
     /// the same. Any other member still has to be readable: they say what the
     /// purchase gives, until when and to whom, whether it is acknowledged or a
-    /// test purchase, and which purchase it follows.
+    /// test purchase, and which purchase it follows. So do `startTime` and
+    /// `deferredItemReplacement` where the purchase would look, without them,
+    /// like a change of plan that was never paid for.
     pub fn skip_unreadable_details(mut self) -> Self {
         self.skip_unreadable_details = true;
         self
@@ -1271,7 +1274,9 @@ impl<'a> Subscriptions<'a> {
             &methods::SUBSCRIPTIONS_V2_GET,
             url,
             Some(purchase_token),
-            self.app.client.purchase_decoder(),
+            self.app
+                .client
+                .purchase_decoder(error::decode_subscription_skipping_details),
         )
     }
 
@@ -1914,7 +1919,9 @@ impl<'a> Products<'a> {
             &methods::PRODUCTS_V2_GET,
             url,
             Some(purchase_token),
-            self.app.client.purchase_decoder(),
+            self.app
+                .client
+                .purchase_decoder(error::decode_skipping_details),
         )
     }
 
