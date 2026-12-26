@@ -760,12 +760,15 @@ impl Session {
             self.report
                 .say("  not consumed: GPB_CONSUME does not name all of its products");
         }
-        let is_consumed = |purchase: &ProductPurchaseV2, product_id: &str| {
-            purchase.product_line_item.iter().any(|item| {
-                item.product_id.as_deref() == Some(product_id)
-                    && item.product_offer_details.as_ref().is_some_and(|details| {
-                        details.consumption_state == ConsumptionState::Consumed
-                    })
+        let is_consumed = |after: &ProductPurchaseV2| {
+            purchase.product_line_item.iter().all(|before| {
+                after.product_line_item.iter().any(|item| {
+                    let details = item.product_offer_details.as_ref();
+                    item.product_id == before.product_id
+                        && details.is_some_and(|details| {
+                            details.consumption_state == ConsumptionState::Consumed
+                        })
+                })
             })
         };
         match product_id {
@@ -776,7 +779,7 @@ impl Session {
                     Ok(()) => {
                         self.report.worked(method);
                         if let Ok(after) = self.product(token, IfGone::Fail).await
-                            && !is_consumed(&after, &product_id)
+                            && !is_consumed(&after)
                         {
                             self.report.finding(format!(
                                 "{method}: the purchase is not consumed afterwards"
